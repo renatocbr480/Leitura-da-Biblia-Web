@@ -1,0 +1,51 @@
+# Leitura da Bíblia — versão web
+
+Versão de navegador (pensada para iPhone/Safari) do aplicativo Android
+**Leitura da Bíblia**. Mesma conta Google, mesmo Firebase/Firestore e
+mesmas regras: programas, marcações (inclusive "lido juntos"),
+comentários do dia, registro de leituras completas e convite por
+código sincronizam com o Android — marcar aqui aparece lá, e
+vice-versa.
+
+## O que tem
+
+- Início com os programas: fotos/iniciais de quem participa, TAGs
+  (% concluído, dias lidos, faltam, em dia/atrasado, ritmo ≈min/dia),
+  leitura de hoje, marcar lido / lido juntos, 💭 comentário do dia.
+- Leitura do dia com o texto, 📋 copiar para ouvir (nome do programa +
+  resumo + capítulos, pausa de 1s entre capítulos, sem números de
+  versículo — mesmo formato do Android), A−/A＋.
+- Programação completa (com "marcar todos" os atrasados), calendário,
+  conquistas e registro de leituras completas.
+- Ajustes: conta/sincronização, criar/configurar programa (ritmo
+  1–5 anos, começar de qualquer livro/capítulo, compartilhado),
+  cor/traço/símbolo, gerar código de convite, entrar com código,
+  sair do programa / excluir (dono).
+- Bíblia Rápida enxuta (botão flutuante): buscar livro/capítulo/
+  versículo com sugestões, capítulo inteiro com destaque, copiar.
+- Instalável na tela de início do Safari (manifest + ícone, o mesmo
+  do Android). Abre offline depois da primeira preparação (shell em
+  cache + dados locais + Bíblia indexada); sincronizar pede internet.
+
+## Texto da Bíblia
+
+O texto da Tradução do Novo Mundo **não** fica neste repositório. Na
+primeira vez, o site baixa o EPUB do Drive do Renato pelo link de
+leitura já aprovado na Bíblia Rápida, indexa no navegador e guarda no
+IndexedDB do aparelho. Sem login do Drive, sem pedir arquivo.
+
+## Limites do navegador no iPhone
+
+Sem widget, sem lembrete e sem notificação do amigo — o Safari não
+oferece isso para site. Essas partes continuam só no Android.
+
+## Arquivos
+
+- `index.html` — estrutura e visual
+- `logic.js` — lógica pura (porte de BibleSchedule, ProgramTags e
+  ListeningText do Android; só tamanhos de capítulo, nenhum texto)
+- `app.js` — interface, Firebase (Auth + Firestore) e EPUB/IndexedDB
+- `sw.js`, `manifest.webmanifest`, `icon.svg`, `icon-192.png`
+- `tests/logic.test.js` — `node tests/logic.test.js`
+
+Publicação: GitHub Pages (branch `main`, raiz), como os outros sites.

@@ -1,0 +1,1363 @@
+"use strict";
+/* Leitura da Bíblia — versão web (iPhone/navegador).
+   Mesma conta Google, mesmo Firebase/Firestore e mesmas regras do
+   aplicativo Android: programas, marcações, comentários e registro
+   sincronizam entre os aparelhos. O texto da Bíblia NÃO fica neste
+   site: na primeira vez ele baixa o EPUB do Drive do Renato (link de
+   leitura, o mesmo da Bíblia Rápida), indexa e guarda no navegador
+   (IndexedDB). Sem widget/lembrete/notificação do amigo: o navegador
+   do iPhone não oferece isso para site. */
+const LB = window.LB;
+const firebaseConfig = {
+      apiKey: "AIzaSyCWrA3axgkVdb4W0oH_7BubIvM9P5zgUeY",
+      authDomain: "jogo-abc-e1d09.firebaseapp.com",
+      projectId: "jogo-abc-e1d09",
+      storageBucket: "jogo-abc-e1d09.firebasestorage.app",
+      messagingSenderId: "833694130926",
+      appId: "1:833694130926:web:f6bf540fd2e8e7345a89ff",
+      measurementId: "G-QGWTPPQ2Q6"
+    };
+const SHARED_EPUB_ID = "17wP6GIlBRCMBLheHgKmwN17-cNbNZYtu";
+const PALETTE = [0xFF2563EB, 0xFF7C3AED, 0xFF059669, 0xFFF59E0B, 0xFFDB2777, 0xFF0891B2, 0xFFEA580C, 0xFF4F46E5];
+const PALETTE_NAMES = ["Azul", "Roxo", "Verde", "Dourado", "Rosa", "Turquesa", "Laranja", "Índigo"];
+const STROKES = ["Pontilhado", "Linha completa", "Onda", "Preenchido"];
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>\"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const cssColor = argb => "#" + (argb >>> 0).toString(16).padStart(8, "0").slice(2);
+function blend(argb, whiteRatio) {
+  const r = (argb >> 16) & 255, g = (argb >> 8) & 255, b = argb & 255;
+  const m = c => Math.round(c + (255 - c) * whiteRatio);
+  return "rgb(" + m(r) + "," + m(g) + "," + m(b) + ")";
+}
+let toastTimer = null;
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.remove("hidden");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), 3400);
+}
+let syncbarTimer = null;
+function syncbar(msg, cls) {
+  const b = $("#syncbar");
+  if (!msg) { b.classList.add("hidden"); return; }
+  b.textContent = msg; b.className = cls || "";
+  clearTimeout(syncbarTimer);
+  if (cls === "ok") syncbarTimer = setTimeout(() => b.classList.add("hidden"), 2200);
+}
+
+/* ---------- estado local (cache por conta) ---------- */
+let user = null;              // {uid,name,email,photo}
+let state = null;             // cache da conta atual
+let screen = "home";          // home|calendar|achievements|settings|reading|schedule|quick
+let readingCtx = null;        // {cloudId,date,origin}
+let scheduleCtx = null;       // {cloudId}
+let calMonth = null;          // "yyyy-mm"
+let calDay = LB.todayLocal();
+let openGroup = -1;
+let bible = null;             // {books:[{chapters:[[versos]]}]}
+let bibleState = "idle";      // idle|loading|ready|error
+let bibleProgress = "";
+const commentDrafts = {};
+
+function emptyState() {
+  return { programs: [], marks: {}, comments: {}, userDoc: null,
+    watermarks: {}, pending: [], pendingLeave: [], lastSync: 0, settings: {}, fontSize: 18 };
+}
+function stateKey(uid) { return "lb-web-state-" + uid; }
+function loadState(uid) {
+  try { return Object.assign(emptyState(), JSON.parse(localStorage.getItem(stateKey(uid)) || "null") || {}); }
+  catch (e) { return emptyState(); }
+}
+function saveState() {
+  if (!user || !state) return;
+  try { localStorage.setItem(stateKey(user.uid), JSON.stringify(state)); } catch (e) {}
+}
+const programById = cloudId => state.programs.find(p => p.cloudId === cloudId) || null;
+function segmentsOf(p) {
+  return LB.parseSegments(p.segments) || LB.initialFrom(p.startDate || LB.todayLocal(), p.startChapter || 0, p.years || 1);
+}
+function marksOf(cloudId) {
+  if (!state.marks[cloudId]) state.marks[cloudId] = {};
+  return state.marks[cloudId]; // uid|"together" -> [datas]
+}
+const markSet = (cloudId, kind) => new Set(marksOf(cloudId)[kind] || []);
+function allMarks(p) {
+  const set = markSet(p.cloudId, user.uid);
+  for (const d of marksOf(p.cloudId).together || []) set.add(d);
+  return set;
+}
+function commentsOf(cloudId, date) {
+  return (state.comments[cloudId] || []).filter(c => c.date === date && !c.deleted)
+    .sort((a, b) => (a.authorUid === user.uid ? -1 : 1) - (b.authorUid === user.uid ? -1 : 1));
+}
+function memberName(p, uid) {
+  if (uid === user.uid) return user.name || "Você";
+  const n = (p.memberNames || {})[uid];
+  return n && n !== "__leave__" ? n : "outra pessoa";
+}
+function otherReaders(p, date) {
+  const names = [];
+  for (const uid of Object.keys(marksOf(p.cloudId))) {
+    if (uid === user.uid || uid === "together") continue;
+    if ((marksOf(p.cloudId)[uid] || []).includes(date)) names.push(memberName(p, uid));
+  }
+  return names;
+}
+function programColor(p) {
+  const s = state.settings[LB.localIdFor(p.cloudId, p.ownerUid, user.uid)];
+  return s && Number.isFinite(s.color) ? s.color : 0xFF7C3AED;
+}
+function programStroke(p) {
+  const s = state.settings[LB.localIdFor(p.cloudId, p.ownerUid, user.uid)];
+  return s && Number.isFinite(s.stroke) ? s.stroke : (p.shared ? 1 : 0);
+}
+
+/* ---------- Firebase ---------- */
+const hasFirebase = typeof firebase !== "undefined" && !!firebase.auth;
+if (hasFirebase) firebase.initializeApp(firebaseConfig);
+const auth = hasFirebase ? firebase.auth() : null;
+const db = hasFirebase ? firebase.firestore() : null;
+if (auth) auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(() => {});
+
+async function signIn() {
+  if (!auth) { toast("Sem internet para entrar agora."); return; }
+  const provider = new firebase.auth.GoogleAuthProvider();
+  try {
+    await auth.signInWithPopup(provider);
+  } catch (e) {
+    /* Safari/iPhone às vezes bloqueia a janelinha: vai por redirecionamento. */
+    if (e && (e.code === "auth/popup-blocked" || e.code === "auth/popup-closed-by-user"
+        || e.code === "auth/cancelled-popup-request" || e.code === "auth/operation-not-supported-in-this-environment")) {
+      try { await auth.signInWithRedirect(provider); return; } catch (e2) {}
+    }
+    toast("Não consegui entrar: " + friendlyError(e));
+  }
+}
+function friendlyError(e) {
+  const code = (e && e.code) || "";
+  if (code.includes("resource-exhausted") || String(e && e.message).includes("429"))
+    return "limite temporário do servidor de sincronização — suas mudanças ficam guardadas aqui e sobem sozinhas depois";
+  if (code.includes("permission-denied")) return "sem permissão na nuvem para esta conta";
+  if (code.includes("unavailable") || code.includes("network")) return "sem internet agora";
+  return (e && e.message) || "erro inesperado";
+}
+const isQuota = e => String((e && e.code) || "").includes("resource-exhausted");
+
+/* ---------- sincronização ----------
+   Mesmas coleções/campos do Android. Busca incremental de
+   marks/comments por updatedAt (marca d'água), como a v2.16/2.17,
+   para não gastar a cota. Escrita imediata; sem internet, a mudança
+   fica na fila local e sobe na próxima sincronização. */
+let syncing = false, syncAgain = false, backoffUntil = 0, backoffLevel = 0;
+async function syncNow(manual) {
+  if (!user || !db) return;
+  if (syncing) { syncAgain = true; return; }
+  if (Date.now() < backoffUntil && !manual) return;
+  syncing = true;
+  try {
+    await flushPending();
+    const snap = await db.collection("leituraBibliaPrograms")
+      .where("memberUids", "array-contains", user.uid).get();
+    const remote = [];
+    snap.forEach(doc => remote.push(Object.assign({ cloudId: doc.id }, doc.data())));
+    const hidden = new Set(state.pendingLeave);
+    const visible = remote.filter(p => !hidden.has(p.cloudId));
+    /* dono conclui saída de quem pediu (__leave__), como no Android */
+    for (const p of visible) await processLeaveRequests(p);
+    const knownIds = new Set(state.programs.map(p => p.cloudId));
+    state.programs = visible.sort((a, b) =>
+      (a.ownerUid === user.uid ? 0 : 1) - (b.ownerUid === user.uid ? 0 : 1)
+      || String(a.name).localeCompare(String(b.name)));
+    for (const p of state.programs) {
+      await ensureOwnMember(p);
+      await fetchSub(p, "marks", knownIds.has(p.cloudId));
+      await fetchSub(p, "comments", knownIds.has(p.cloudId));
+    }
+    const userDoc = await db.collection("leituraBibliaUsers").doc(user.uid).get();
+    if (userDoc.exists) applyUserDoc(userDoc.data());
+    state.lastSync = Date.now();
+    backoffLevel = 0; backoffUntil = 0;
+    saveState();
+    if (manual) syncbar("Sincronizado ✓", "ok");
+  } catch (e) {
+    if (isQuota(e)) {
+      backoffLevel = Math.min(backoffLevel + 1, 6);
+      const delay = [2, 5, 10, 20, 40, 60][backoffLevel - 1] * 60000;
+      backoffUntil = Date.now() + delay;
+      syncbar("Limite temporário do servidor — sobe sozinho em ~" + Math.round(delay / 60000) + " min", "err");
+    } else if (manual) syncbar("Sincronização: " + friendlyError(e), "err");
+  } finally {
+    syncing = false;
+    render();
+    if (syncAgain) { syncAgain = false; syncNow(false); }
+  }
+}
+async function fetchSub(p, sub, incremental) {
+  const key = p.cloudId + ":" + sub;
+  const startedAt = Date.now();
+  let query = db.collection("leituraBibliaPrograms").doc(p.cloudId).collection(sub);
+  const wm = state.watermarks[key] || 0;
+  if (incremental && wm > 0) query = query.where("updatedAt", ">", wm - 120000);
+  const snap = await query.get();
+  snap.forEach(doc => {
+    const d = doc.data();
+    if (sub === "marks") {
+      const set = markSet(p.cloudId, d.uid);
+      if (d.read) set.add(d.date); else set.delete(d.date);
+      marksOf(p.cloudId)[d.uid] = Array.from(set).sort();
+    } else {
+      const list = state.comments[p.cloudId] || (state.comments[p.cloudId] = []);
+      const i = list.findIndex(c => c.date === d.date && c.authorUid === d.authorUid);
+      const entry = { date: d.date, authorUid: d.authorUid, authorName: d.authorName || "",
+        reference: d.reference || "", text: d.text || "", deleted: !!d.deleted, updatedAt: d.updatedAt || 0 };
+      if (i >= 0) { if ((list[i].updatedAt || 0) <= entry.updatedAt) list[i] = entry; }
+      else list.push(entry);
+    }
+  });
+  state.watermarks[key] = startedAt;
+}
+function applyUserDoc(d) {
+  const remoteUpdated = d.updatedAt || 0;
+  if (state.userDoc && (state.userDoc.updatedAt || 0) > remoteUpdated) return;
+  state.userDoc = { completedReadings: LB.stripSeededCompletedReadings(d.completedReadings || ""),
+    settingsJson: d.settingsJson || "{}", updatedAt: remoteUpdated };
+  try {
+    const settings = JSON.parse(state.userDoc.settingsJson || "{}");
+    for (const [id, one] of Object.entries(settings)) {
+      if (id === "readingFontSize") { state.fontSize = Number(one) || 18; continue; }
+      if (one && typeof one === "object") state.settings[id] = { color: one.color, stroke: one.stroke };
+    }
+  } catch (e) {}
+}
+async function ensureOwnMember(p) {
+  const name = user.name || "";
+  const photo = user.photo || "";
+  const curName = (p.memberNames || {})[user.uid] || "";
+  const curPhoto = (p.memberPhotos || {})[user.uid] || "";
+  if (curName === name && curPhoto === photo) return;
+  const update = { updatedAt: Date.now(), updatedBy: user.uid };
+  if (curName !== name) update["memberNames." + user.uid] = name;
+  if (curPhoto !== photo) update["memberPhotos." + user.uid] = photo;
+  try {
+    await db.collection("leituraBibliaPrograms").doc(p.cloudId).update(update);
+    p.memberNames = Object.assign({}, p.memberNames, { [user.uid]: name });
+    p.memberPhotos = Object.assign({}, p.memberPhotos, { [user.uid]: photo });
+  } catch (e) { /* nome/foto são enfeite importante, não travam nada */ }
+}
+async function processLeaveRequests(p) {
+  if (p.ownerUid !== user.uid) return;
+  const leaving = Object.entries(p.memberNames || {})
+    .filter(([, n]) => n === "__leave__").map(([uid]) => uid)
+    .filter(uid => uid !== user.uid);
+  if (!leaving.length) return;
+  const memberUids = (p.memberUids || []).filter(u => !leaving.includes(u));
+  const memberNames = Object.assign({}, p.memberNames);
+  const memberPhotos = Object.assign({}, p.memberPhotos);
+  leaving.forEach(u => { delete memberNames[u]; delete memberPhotos[u]; });
+  try {
+    await db.collection("leituraBibliaPrograms").doc(p.cloudId).update({
+      memberUids, memberNames, memberPhotos, updatedAt: Date.now(), updatedBy: user.uid });
+    p.memberUids = memberUids; p.memberNames = memberNames; p.memberPhotos = memberPhotos;
+  } catch (e) {}
+}
+/* fila offline: operações de escrita guardadas no aparelho */
+function queueOp(op) {
+  state.pending = state.pending.filter(o => o.id !== op.id);
+  state.pending.push(op);
+  saveState();
+}
+async function flushPending() {
+  if (!state.pending.length) return;
+  const ops = state.pending.slice();
+  for (const op of ops) {
+    await applyOp(op);
+    state.pending = state.pending.filter(o => o.id !== op.id);
+    saveState();
+  }
+}
+async function applyOp(op) {
+  const now = Date.now();
+  if (op.kind === "mark") {
+    await db.collection("leituraBibliaPrograms").doc(op.cloudId)
+      .collection("marks").doc(op.date + "_" + op.markUid)
+      .set({ date: op.date, uid: op.markUid, read: op.read, updatedAt: now, updatedBy: user.uid }, { merge: true });
+  } else if (op.kind === "comment") {
+    await db.collection("leituraBibliaPrograms").doc(op.cloudId)
+      .collection("comments").doc(op.date + "_" + user.uid)
+      .set({ date: op.date, authorUid: user.uid, authorName: user.name || "",
+        reference: op.reference || "", text: op.text || "", deleted: !!op.deleted,
+        updatedAt: now, updatedBy: user.uid }, { merge: true });
+  } else if (op.kind === "program") {
+    await db.collection("leituraBibliaPrograms").doc(op.cloudId)
+      .set(Object.assign({}, op.fields, { updatedAt: now, updatedBy: user.uid }), { merge: true });
+  } else if (op.kind === "user") {
+    await db.collection("leituraBibliaUsers").doc(user.uid)
+      .set(Object.assign({}, op.fields, { updatedAt: now, updatedBy: user.uid }), { merge: true });
+  }
+}
+async function writeOp(op) {
+  queueOp(op);
+  try { await flushPending(); }
+  catch (e) { if (isQuota(e)) syncNow(false); }
+}
+function pushUserDoc() {
+  const settings = {};
+  for (const [id, one] of Object.entries(state.settings)) settings[id] = one;
+  settings.readingFontSize = state.fontSize;
+  const fields = { name: user.name || "", email: user.email || "",
+    completedReadings: (state.userDoc && state.userDoc.completedReadings) || "",
+    settingsJson: JSON.stringify(settings) };
+  state.userDoc = Object.assign({}, state.userDoc, fields, { updatedAt: Date.now() });
+  saveState();
+  writeOp({ id: "user", kind: "user", fields });
+}
+function pushProgram(p) {
+  const fields = { ownerUid: p.ownerUid, shared: !!p.shared,
+    sharedSymbol: LB.normalizeSharedSymbol(p.sharedSymbol), name: p.name,
+    years: p.years, startChapter: p.startChapter, startDate: p.startDate, segments: p.segments };
+  saveState();
+  writeOp({ id: "prog:" + p.cloudId, kind: "program", cloudId: p.cloudId, fields });
+}
+
+/* ---------- ações ---------- */
+function toggleMark(p, date, together) {
+  const kind = together ? "together" : user.uid;
+  const set = markSet(p.cloudId, kind);
+  const nowRead = !set.has(date);
+  if (nowRead) set.add(date); else set.delete(date);
+  marksOf(p.cloudId)[kind] = Array.from(set).sort();
+  /* desmarcar a própria leitura remove também o "lido juntos",
+     como no Android; marcar a própria preserva o juntos alheio */
+  let togetherRemoved = false;
+  if (!together && !nowRead && markSet(p.cloudId, "together").has(date)) {
+    const t = markSet(p.cloudId, "together"); t.delete(date);
+    marksOf(p.cloudId).together = Array.from(t).sort();
+    togetherRemoved = true;
+  }
+  saveState(); render();
+  writeOp({ id: "mark:" + p.cloudId + ":" + date + ":" + kind, kind: "mark",
+    cloudId: p.cloudId, date, markUid: kind, read: nowRead });
+  if (togetherRemoved) writeOp({ id: "mark:" + p.cloudId + ":" + date + ":together",
+    kind: "mark", cloudId: p.cloudId, date, markUid: "together", read: false });
+}
+function saveComment(p, date, text, reference) {
+  const list = state.comments[p.cloudId] || (state.comments[p.cloudId] = []);
+  const i = list.findIndex(c => c.date === date && c.authorUid === user.uid);
+  const entry = { date, authorUid: user.uid, authorName: user.name || "",
+    reference: reference || "", text: text || "", deleted: !text, updatedAt: Date.now() };
+  if (i >= 0) list[i] = entry; else list.push(entry);
+  delete commentDrafts[p.cloudId + "|" + date];
+  saveState(); render();
+  writeOp({ id: "comment:" + p.cloudId + ":" + date, kind: "comment", cloudId: p.cloudId,
+    date, text: entry.text, reference: entry.reference, deleted: entry.deleted });
+  toast(text ? "Comentário guardado 💭" : "Comentário excluído.");
+}
+async function createProgram({ name, years, startChapter, startDate, shared }) {
+  const localId = "p" + Date.now();
+  const cloudId = user.uid + "_" + localId;
+  const segments = LB.serializeSegments(LB.initialFrom(startDate, startChapter, years));
+  const p = { cloudId, ownerUid: user.uid, shared: !!shared, sharedSymbol: "💜",
+    name, years, startChapter, startDate, segments,
+    memberUids: [user.uid], memberNames: { [user.uid]: user.name || "" },
+    memberPhotos: { [user.uid]: user.photo || "" }, inviteCode: "", joinCodeAttempt: "" };
+  state.programs.push(p);
+  state.settings[localId] = { color: PALETTE[(state.programs.length - 1) % PALETTE.length], stroke: shared ? 1 : 0 };
+  saveState(); render();
+  try {
+    const { cloudId: _omit, ...fields } = p;
+    await db.collection("leituraBibliaPrograms").doc(cloudId)
+      .set(Object.assign({}, fields, { updatedAt: Date.now(), updatedBy: user.uid }));
+    pushUserDoc();
+    toast("Programa “" + name + "” criado.");
+  } catch (e) {
+    const { cloudId: _o, ...rest } = p;
+    queueOp({ id: "prog:" + cloudId, kind: "program", cloudId, fields: rest });
+    toast("Programa criado aqui; sobe quando houver internet.");
+  }
+}
+async function generateInvite(p) {
+  const code = LB.newInviteCode();
+  const batch = db.batch();
+  batch.update(db.collection("leituraBibliaPrograms").doc(p.cloudId),
+    { inviteCode: code, joinCodeAttempt: "", updatedAt: Date.now(), updatedBy: user.uid });
+  batch.set(db.collection("leituraBibliaInvites").doc(code),
+    { programId: p.cloudId, ownerUid: user.uid, updatedAt: Date.now() });
+  await batch.commit();
+  p.inviteCode = code; saveState();
+  return code;
+}
+async function joinWithCode(typed) {
+  const code = LB.normalizeInviteCode(typed);
+  if (!LB.isPlausibleInviteCode(code)) throw new Error("código inválido — confira e digite de novo");
+  const invite = await db.collection("leituraBibliaInvites").doc(code).get();
+  if (!invite.exists) throw new Error("código não encontrado — confira e tente de novo");
+  const cloudId = invite.data().programId;
+  state.pendingLeave = state.pendingLeave.filter(id => id !== cloudId);
+  try {
+    await db.collection("leituraBibliaPrograms").doc(cloudId).update({
+      joinCodeAttempt: code,
+      ["memberNames." + user.uid]: user.name || "",
+      memberUids: firebase.firestore.FieldValue.arrayUnion(user.uid),
+      updatedAt: Date.now(), updatedBy: user.uid });
+  } catch (e) {
+    const mine = await db.collection("leituraBibliaPrograms")
+      .where("memberUids", "array-contains", user.uid).get();
+    let already = false;
+    mine.forEach(d => { if (d.id === cloudId) already = true; });
+    if (!already) throw e;
+  }
+  await syncNow(false);
+  const p = programById(cloudId);
+  return p ? p.name : "programa compartilhado";
+}
+async function deleteProgram(p) {
+  /* dono exclui para todos: apaga o que as regras deixam (marcações
+     dele e "together", comentários dele, convite) e o programa */
+  for (const sub of ["marks", "comments"]) {
+    const snap = await db.collection("leituraBibliaPrograms").doc(p.cloudId).collection(sub).get();
+    const batch = db.batch(); let n = 0;
+    snap.forEach(doc => {
+      const d = doc.data();
+      const mine = sub === "marks" ? (d.uid === user.uid || d.uid === "together") : d.authorUid === user.uid;
+      if (mine) { batch.delete(doc.ref); n++; }
+    });
+    if (n) await batch.commit();
+  }
+  if (p.inviteCode) {
+    try { await db.collection("leituraBibliaInvites").doc(p.inviteCode).delete(); } catch (e) {}
+  }
+  await db.collection("leituraBibliaPrograms").doc(p.cloudId).delete();
+  state.programs = state.programs.filter(x => x.cloudId !== p.cloudId);
+  delete state.marks[p.cloudId]; delete state.comments[p.cloudId];
+  saveState(); render();
+}
+async function leaveProgram(p) {
+  state.pendingLeave.push(p.cloudId);
+  state.programs = state.programs.filter(x => x.cloudId !== p.cloudId);
+  saveState(); render();
+  try {
+    await db.collection("leituraBibliaPrograms").doc(p.cloudId).update({
+      ["memberNames." + user.uid]: "__leave__", updatedAt: Date.now(), updatedBy: user.uid });
+  } catch (e) { toast("Saída registrada aqui; confirma quando houver internet."); }
+}
+
+/* ---------- texto da Bíblia (EPUB do Drive, indexado no navegador) ---------- */
+function idbOpen() {
+  return new Promise((res, rej) => {
+    const rq = indexedDB.open("leitura-biblia-web", 1);
+    rq.onupgradeneeded = () => rq.result.createObjectStore("kv");
+    rq.onsuccess = () => res(rq.result);
+    rq.onerror = () => rej(rq.error);
+  });
+}
+async function idbGet(key) {
+  const dbi = await idbOpen();
+  return new Promise((res, rej) => {
+    const rq = dbi.transaction("kv").objectStore("kv").get(key);
+    rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error);
+  });
+}
+async function idbSet(key, val) {
+  const dbi = await idbOpen();
+  return new Promise((res, rej) => {
+    const tx = dbi.transaction("kv", "readwrite");
+    tx.objectStore("kv").put(val, key);
+    tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error);
+  });
+}
+async function unzipEntries(buf) {
+  const dv = new DataView(buf), u8 = new Uint8Array(buf);
+  let eocd = -1;
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 66000); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("Arquivo EPUB inválido.");
+  const count = dv.getUint16(eocd + 10, true);
+  let off = dv.getUint32(eocd + 16, true);
+  const entries = new Map(), dec = new TextDecoder();
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(off, true) !== 0x02014b50) break;
+    const method = dv.getUint16(off + 10, true);
+    const compSize = dv.getUint32(off + 20, true);
+    const nameLen = dv.getUint16(off + 28, true);
+    const extraLen = dv.getUint16(off + 30, true);
+    const commentLen = dv.getUint16(off + 32, true);
+    const localOff = dv.getUint32(off + 42, true);
+    entries.set(dec.decode(u8.subarray(off + 46, off + 46 + nameLen)), { method, compSize, localOff });
+    off += 46 + nameLen + extraLen + commentLen;
+  }
+  async function readText(name) {
+    const e = entries.get(name); if (!e) return null;
+    const start = e.localOff + 30 + dv.getUint16(e.localOff + 26, true) + dv.getUint16(e.localOff + 28, true);
+    const comp = u8.subarray(start, start + e.compSize);
+    if (e.method === 0) return dec.decode(comp);
+    if (typeof DecompressionStream === "undefined")
+      throw new Error("Este navegador não suporta descompactar o EPUB. Atualize o Safari e tente de novo.");
+    const stream = new Blob([comp]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return await new Response(stream).text();
+  }
+  return { entries, readText };
+}
+function cleanVerse(html) {
+  let x = html.replace(/<aside[\s\S]*?<\/aside>/g, " ");
+  x = x.replace(/<a[^>]*epub:type="noteref"[^>]*>[\s\S]*?<\/a>/g, "");
+  x = x.replace(/<[^>]+>/g, " ");
+  const ta = document.createElement("textarea"); ta.innerHTML = x; x = ta.value;
+  x = x.replace(/\s+/g, " ").trim();
+  x = x.replace(/^[>\s]*\d+\s+/, "");
+  x = x.replace(/\s\*(?=\s|$)/g, "");
+  return x.trim();
+}
+function extractVerses(xhtml, chapter) {
+  const re = new RegExp('id="chapter' + chapter + '_verse(\\d+)"', "g");
+  const marks = []; let m;
+  while ((m = re.exec(xhtml))) marks.push({ v: +m[1], at: m.index });
+  const out = [];
+  for (let i = 0; i < marks.length; i++) {
+    const from = xhtml.lastIndexOf("<", marks[i].at);
+    const to = i + 1 < marks.length ? xhtml.lastIndexOf("<", marks[i + 1].at) : xhtml.length;
+    out[marks[i].v - 1] = cleanVerse(xhtml.slice(from, to));
+  }
+  return out;
+}
+async function parseEpub(buf, onProgress) {
+  const zip = await unzipEntries(buf);
+  const books = [];
+  for (let b = 1; b <= 66; b++) {
+    if (onProgress) onProgress(b, 66, LB.BOOKS[b - 1]);
+    const chapters = [];
+    const navName = "OEBPS/biblechapternav" + b + ".xhtml";
+    if (zip.entries.has(navName)) {
+      const nav = await zip.readText(navName);
+      const links = [...nav.matchAll(/href="([^"#]+)"[^>]*>(\d+)<\/a>/g)]
+        .map(m => ({ file: m[1], ch: +m[2] })).sort((a, c) => a.ch - c.ch);
+      for (const l of links) chapters[l.ch - 1] = extractVerses(await zip.readText("OEBPS/" + l.file) || "", l.ch);
+    } else {
+      const vnav = await zip.readText("OEBPS/bibleversenav" + b + "_1.xhtml");
+      const m = vnav && vnav.match(/href="([^"#]+)#chapter1_verse1"/);
+      if (!m) throw new Error("Não encontrei o livro " + LB.BOOKS[b - 1] + " no EPUB.");
+      chapters[0] = extractVerses(await zip.readText("OEBPS/" + m[1]) || "", 1);
+    }
+    books.push({ chapters });
+    if (b % 6 === 0) await new Promise(r => setTimeout(r, 0));
+  }
+  const totalCh = books.reduce((s, b) => s + b.chapters.length, 0);
+  const totalVs = books.reduce((s, b) => s + b.chapters.reduce((t, c) => t + (c ? c.filter(Boolean).length : 0), 0), 0);
+  if (totalCh < 1100 || totalVs < 30000) throw new Error("O EPUB não parece ser a Bíblia completa.");
+  return { books, totalCh, totalVs };
+}
+async function ensureBible() {
+  if (bible || bibleState === "loading") return bible;
+  bibleState = "loading";
+  try {
+    const cached = await idbGet("bible-v1");
+    if (cached && cached.books) { bible = cached; bibleState = "ready"; render(); return bible; }
+    bibleProgress = "Baixando a Bíblia do Drive…";
+    render();
+    const url = "https://drive.usercontent.google.com/download?id=" + SHARED_EPUB_ID + "&export=download&confirm=t";
+    const res = await fetch(url);
+    if (!res.ok) throw new Error("download falhou (" + res.status + ")");
+    const buf = await res.arrayBuffer();
+    bible = await parseEpub(buf, (b, total, name) => {
+      bibleProgress = "Preparando " + name + " (" + b + "/" + total + ")…";
+      const el = $("#bible-progress");
+      if (el) { el.textContent = bibleProgress; const bar = $("#bible-bar"); if (bar) bar.style.width = Math.round(b / total * 100) + "%"; }
+    });
+    await idbSet("bible-v1", bible);
+    bibleState = "ready";
+  } catch (e) {
+    bibleState = "error";
+    bibleProgress = "Não consegui preparar o texto da Bíblia: " + friendlyError(e)
+      + ". Confira a internet e toque em tentar de novo.";
+  }
+  render();
+  return bible;
+}
+function chapterVerses(global) {
+  if (!bible) return [];
+  const book = LB.bookIndexOf(global), ch = LB.chapterOf(global);
+  return (bible.books[book] && bible.books[book].chapters[ch - 1]) || [];
+}
+
+/* ---------- interface ---------- */
+const NAV = [["home", "🏠", "Início"], ["calendar", "🗓️", "Calendário"],
+  ["achievements", "🏅", "Conquistas"], ["settings", "⚙️", "Ajustes"]];
+function header(title, sub) {
+  return `<header class="top"><img src="icon.svg" alt="">
+    <div class="grow"><h1>${esc(title)}</h1><div class="sub">${esc(sub || "")}</div></div></header>`;
+}
+function avatarsHtml(p) {
+  const members = (p.memberUids || []).filter(u => (p.memberNames || {})[u] !== "__leave__")
+    .sort((a, b) => (a === p.ownerUid ? -1 : 0) - (b === p.ownerUid ? -1 : 0));
+  const shown = members.slice(0, 4);
+  const color = cssColor(programColor(p));
+  let html = `<span class="avatars" data-action="members" data-id="${esc(p.cloudId)}" role="button" aria-label="Quem está no programa">`;
+  for (const uid of shown) {
+    const photo = (p.memberPhotos || {})[uid];
+    const name = memberName(p, uid);
+    html += photo
+      ? `<img class="avatar" src="${esc(photo)}" alt="${esc(name)}" onerror="this.outerHTML='<span class=avatar style=background:${color}>${esc(name[0] || "?")}</span>'">`
+      : `<span class="avatar" style="background:${color}">${esc((name[0] || "?").toUpperCase())}</span>`;
+  }
+  if (members.length > 4) html += `<span class="avatar" style="background:${color}">+${members.length - 4}</span>`;
+  return html + "</span>";
+}
+function programStats(p) {
+  const segs = segmentsOf(p);
+  const total = LB.totalDaysOf(segs);
+  const marks = allMarks(p);
+  const today = LB.todayLocal();
+  let done = 0, overdue = 0;
+  for (let i = 0; i < total; i++) {
+    const d = LB.addDays(LB.startDateOf(segs), i);
+    if (marks.has(d)) done++;
+    else if (d < today) overdue++;
+  }
+  const percent = total ? Math.round(done * 100 / total) : 0;
+  return { segs, total, done, overdue, percent, today };
+}
+function programCard(p) {
+  const { segs, total, done, overdue, percent, today } = programStats(p);
+  const color = programColor(p), colorCss = cssColor(color);
+  const tags = LB.programTags(percent, done, total, overdue, LB.paceFor(segs, today));
+  const inRange = today >= LB.startDateOf(segs) && today <= LB.endDateOf(segs);
+  const mine = markSet(p.cloudId, user.uid).has(today);
+  const together = markSet(p.cloudId, "together").has(today);
+  const readers = otherReaders(p, today);
+  const todayComment = commentsOf(p.cloudId, today).length > 0;
+  const scope = LB.startOffsetOf(segs) > 0
+    ? "De " + LB.chapterName(LB.rangeFor(segs, LB.startDateOf(segs))[0]) + " até Apocalipse"
+    : "Bíblia inteira";
+  return `<section class="card">
+    <div class="prog-head">
+      <span class="prog-name grow">${esc(p.name)}</span>${avatarsHtml(p)}
+      <button class="circle small" data-action="rename" data-id="${esc(p.cloudId)}" aria-label="Renomear">✎</button>
+    </div>
+    <div class="sub">${esc(scope)}${p.shared ? " · " + esc(LB.normalizeSharedSymbol(p.sharedSymbol)) : ""}</div>
+    <div class="progress"><i style="width:${percent}%;background:${colorCss}"></i></div>
+    <div class="tags">${tags.map((t, i) => i === 0
+      ? `<span class="tag" style="background:${colorCss};border-color:${colorCss};color:#fff">${esc(t)}</span>`
+      : `<span class="tag" style="background:${blend(color, .88)};border-color:${blend(color, .55)}">${esc(t)}</span>`).join("")}</div>
+    <div class="today-line">Hoje: <span class="ref">${esc(LB.readingFor(segs, today))}</span>
+      ${inRange ? `<span class="muted small">· ≈${LB.minutesFor(segs, today)} min</span>` : ""}</div>
+    ${readers.length ? `<div class="readers">${esc(LB.readersLabel(readers, true))}</div>` : ""}
+    <div class="symbols">
+      <button class="circle" data-action="read" data-id="${esc(p.cloudId)}" data-date="${today}" aria-label="Ler hoje">📖</button>
+      <button class="circle" data-action="schedule" data-id="${esc(p.cloudId)}" aria-label="Programação">🗓️</button>
+      <button class="circle ${todayComment ? "" : "faded"}" data-action="comment" data-id="${esc(p.cloudId)}" data-date="${today}" aria-label="Comentário do dia">💭</button>
+      <span class="grow"></span>
+      ${p.shared && inRange ? `<button class="mark-circle together-done" style="background:${together ? colorCss : "transparent"};border-color:${colorCss};color:${together ? "#fff" : colorCss}" data-action="mark-together" data-id="${esc(p.cloudId)}" data-date="${today}" aria-label="${esc(LB.togetherLabel(p.sharedSymbol, true))}">${together ? "✓" : esc(LB.normalizeSharedSymbol(p.sharedSymbol))}</button>` : ""}
+      ${inRange ? `<button class="mark-circle ${mine ? "done" : ""}" data-action="mark" data-id="${esc(p.cloudId)}" data-date="${today}" aria-label="Marcar como lido">${mine ? "✓" : ""}</button>` : ""}
+    </div>
+  </section>`;
+}
+function homeHtml() {
+  let html = header("Leitura da Bíblia", user ? "Olá, " + (user.name || "").split(" ")[0] + " 👋" : "");
+  if (!state.programs.length) {
+    html += `<section class="card empty"><div class="big">📖</div>
+      <p class="bold">Nenhum programa ainda</p>
+      <p class="muted">Crie o seu primeiro programa ou entre com um código de convite.</p>
+      <div class="row" style="justify-content:center;flex-wrap:wrap">
+        <button class="btn" data-action="new-program">＋ Novo programa</button>
+        <button class="btn sec" data-action="join">Entrar com código</button>
+      </div></section>`;
+  } else {
+    html += state.programs.map(programCard).join("");
+    html += `<div class="row" style="margin-top:4px">
+      <button class="btn sec small" data-action="new-program">＋ Novo programa</button>
+      <button class="btn sec small" data-action="join">Entrar com código</button></div>`;
+  }
+  html += `<button class="fab" data-action="quick" aria-label="Bíblia Rápida">
+    <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#7c3aed" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6c-1.5-1.6-3.8-2.4-7-2.4v14.4c3.2 0 5.5.8 7 2.4 1.5-1.6 3.8-2.4 7-2.4V3.6c-3.2 0-5.5.8-7 2.4z"/><path d="M12 6v14.4"/></svg></button>`;
+  return html;
+}
+function bibleGateHtml() {
+  if (bibleState === "ready") return "";
+  if (bibleState === "error") return `<section class="card empty"><div class="big">📖</div>
+    <p>${esc(bibleProgress)}</p><button class="btn" data-action="bible-retry">Tentar de novo</button></section>`;
+  return `<section class="card empty"><div class="big">📖</div>
+    <p class="bold">Preparando a Bíblia neste aparelho</p>
+    <p class="muted" id="bible-progress">${esc(bibleProgress || "Só na primeira vez; depois fica guardada aqui.")}</p>
+    <div class="bar"><i id="bible-bar" style="width:4%"></i></div></section>`;
+}
+function readingHtml() {
+  const p = programById(readingCtx.cloudId);
+  if (!p) { screen = "home"; return homeHtml(); }
+  const date = readingCtx.date, today = LB.todayLocal();
+  const segs = segmentsOf(p);
+  const range = LB.verseRangeFor(segs, date);
+  const mine = markSet(p.cloudId, user.uid).has(date);
+  const together = markSet(p.cloudId, "together").has(date);
+  const readers = otherReaders(p, date);
+  const draft = commentDrafts[p.cloudId + "|" + date] || {};
+  const myComment = commentsOf(p.cloudId, date).find(c => c.authorUid === user.uid);
+  let html = header(p.name, fmtBR(date) + (date === today ? " · hoje" : ""));
+  html += `<div class="read-tools">
+    <button class="circle" data-action="copy" data-id="${esc(p.cloudId)}" data-date="${date}" aria-label="Copiar leitura para ouvir, sem os números dos versículos">📋</button>
+    <span class="grow"></span>
+    <button class="circle" data-action="font-minus" aria-label="Diminuir a letra">A−</button>
+    <button class="circle" data-action="font-plus" aria-label="Aumentar a letra">A＋</button>
+  </div>
+  <div class="today-line"><span class="ref">${esc(LB.readingFor(segs, date))}</span>
+    <span class="muted small">· ≈${LB.minutesFor(segs, date)} min</span></div>
+  ${readers.length ? `<div class="readers">${esc(LB.readersLabel(readers, date === today))}</div>` : ""}`;
+  if (!bible) html += bibleGateHtml();
+  else if (range) {
+    for (let ch = range[0]; ch <= range[2]; ch++) {
+      const verses = chapterVerses(ch);
+      const from = ch === range[0] ? range[1] : 1;
+      const to = ch === range[2] ? range[3] : verses.length;
+      html += `<article class="chapter" style="font-size:${state.fontSize}px"><h3>${esc(LB.chapterName(ch))}</h3>`;
+      for (let v = from; v <= to && v <= verses.length; v++) {
+        const text = String(verses[v - 1] || "").trim();
+        if (!text) continue;
+        html += `<p><span class="vnum">${v}</span>${esc(text)}</p>`;
+      }
+      html += "</article>";
+    }
+  }
+  html += `<section class="card"><div class="row">
+      <span class="grow bold">${mine ? "✓ Lido" : "Marcar como lido"}</span>
+      ${p.shared ? `<button class="mark-circle together-done" style="background:${together ? cssColor(programColor(p)) : "transparent"};border-color:${cssColor(programColor(p))};color:${together ? "#fff" : cssColor(programColor(p))}" data-action="mark-together" data-id="${esc(p.cloudId)}" data-date="${date}" aria-label="${esc(LB.togetherLabel(p.sharedSymbol, true))}">${together ? "✓" : esc(LB.normalizeSharedSymbol(p.sharedSymbol))}</button>` : ""}
+      <button class="mark-circle ${mine ? "done" : ""}" data-action="mark" data-id="${esc(p.cloudId)}" data-date="${date}" aria-label="Marcar como lido">${mine ? "✓" : ""}</button>
+    </div></section>`;
+  html += `<section class="card"><p class="bold" style="margin-top:0">O que achei interessante hoje 💭</p>`;
+  for (const c of commentsOf(p.cloudId, date)) {
+    if (c.authorUid === user.uid) continue;
+    html += `<div class="comment"><div class="who">${esc(c.authorName || memberName(p, c.authorUid))}</div>
+      ${c.reference ? `<div class="muted small">📌 ${esc(c.reference)}</div>` : ""}
+      <div>${esc(c.text).replace(/\n/g, "<br>")}</div></div>`;
+  }
+  html += `<textarea class="note" id="comment-text" placeholder="Escreva o seu comentário…">${esc(draft.text ?? (myComment ? myComment.text : ""))}</textarea>
+    <div class="row" style="margin-top:10px">
+      <input class="field grow" id="comment-ref" placeholder="Referência (opcional)" value="${esc(draft.reference ?? (myComment ? myComment.reference : ""))}">
+      <button class="btn small" data-action="comment-save" data-id="${esc(p.cloudId)}" data-date="${date}">Guardar</button>
+      ${myComment ? `<button class="btn danger small" data-action="comment-delete" data-id="${esc(p.cloudId)}" data-date="${date}">Excluir</button>` : ""}
+    </div></section>`;
+  return html;
+}
+function fmtBR(date) {
+  const [y, m, d] = date.split("-");
+  return d + "/" + m + "/" + y;
+}
+const MONTHS = ["janeiro","fevereiro","março","abril","maio","junho","julho","agosto","setembro","outubro","novembro","dezembro"];
+function scheduleHtml() {
+  const p = programById(scheduleCtx.cloudId);
+  if (!p) { screen = "home"; return homeHtml(); }
+  const segs = segmentsOf(p), today = LB.todayLocal();
+  const total = LB.totalDaysOf(segs);
+  const overdue = [];
+  for (let i = 0; i < total; i++) {
+    const d = LB.addDays(LB.startDateOf(segs), i);
+    if (d < today && !allMarks(p).has(d)) overdue.push(d);
+  }
+  let html = header(p.name, "Programação completa");
+  if (overdue.length) html += `<section class="card"><div class="row">
+    <span class="grow bold">⏳ ${overdue.length} ${overdue.length === 1 ? "dia atrasado" : "dias atrasados"}</span>
+    <button class="btn sec small" data-action="mark-all-overdue" data-id="${esc(p.cloudId)}">Marcar todos</button></div></section>`;
+  let lastMonth = "";
+  html += `<section class="card" style="padding:8px">`;
+  for (let i = 0; i < total; i++) {
+    const d = LB.addDays(LB.startDateOf(segs), i);
+    const month = d.slice(0, 7);
+    if (month !== lastMonth) {
+      lastMonth = month;
+      html += `<div class="month-head">${MONTHS[Number(d.slice(5, 7)) - 1]} de ${d.slice(0, 4)}</div>`;
+    }
+    const mine = markSet(p.cloudId, user.uid).has(d);
+    const together = markSet(p.cloudId, "together").has(d);
+    const done = mine || together;
+    const isOverdue = d < today && !done;
+    const hasComment = commentsOf(p.cloudId, d).length > 0;
+    html += `<div class="sched-row ${d === today ? "today" : ""} ${isOverdue ? "overdue" : ""}" ${d === today ? 'id="sched-today"' : ""}>
+      <button class="mark-circle ${done ? "done" : ""}" style="width:38px;height:38px;font-size:17px" data-action="mark" data-id="${esc(p.cloudId)}" data-date="${d}" aria-label="Marcar ${fmtBR(d)}">${done ? "✓" : ""}</button>
+      <span class="date">${fmtBR(d).slice(0, 5)}${d === today ? " · hoje" : ""}</span>
+      <span class="ref">${esc(LB.readingFor(segs, d))}${hasComment ? " 💭" : ""}</span>
+      <button class="circle small" data-action="read" data-id="${esc(p.cloudId)}" data-date="${d}" aria-label="Abrir leitura">📖</button>
+    </div>`;
+  }
+  html += "</section>";
+  return html;
+}
+function calendarHtml() {
+  if (!calMonth) calMonth = LB.todayLocal().slice(0, 7);
+  const [y, m] = calMonth.split("-").map(Number);
+  const first = calMonth + "-01";
+  const startDow = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
+  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const today = LB.todayLocal();
+  let html = header("Calendário", "Toque num dia para ver e marcar");
+  html += `<section class="card"><div class="row">
+    <button class="circle small" data-action="cal-prev" aria-label="Mês anterior">‹</button>
+    <span class="grow bold" style="text-align:center">${MONTHS[m - 1]} de ${y}</span>
+    <button class="circle small" data-action="cal-next" aria-label="Próximo mês">›</button></div>
+    <div class="cal-grid" style="margin-top:12px">
+    ${["dom","seg","ter","qua","qui","sex","sáb"].map(d => `<div class="cal-wd">${d}</div>`).join("")}`;
+  for (let i = 0; i < startDow; i++) html += "<div></div>";
+  for (let day = 1; day <= daysInMonth; day++) {
+    const date = calMonth + "-" + String(day).padStart(2, "0");
+    let dots = "", comment = false;
+    for (const p of state.programs) {
+      const done = allMarks(p).has(date);
+      const together = markSet(p.cloudId, "together").has(date);
+      if (done) dots += `<span class="dot" style="background:${together ? "#9333ea" : cssColor(programColor(p))}"></span>`;
+      if (commentsOf(p.cloudId, date).length) comment = true;
+    }
+    html += `<button class="cal-day ${date === today ? "today" : ""} ${date > today ? "future" : ""}" data-action="cal-day" data-date="${date}">
+      ${comment ? '<span class="cmt">💭</span>' : ""}${day}<span class="marks">${dots}</span></button>`;
+  }
+  html += "</div></section>";
+  html += `<h2 class="sec">${fmtBR(calDay)}${calDay === today ? " · hoje" : ""}</h2>`;
+  if (!state.programs.length) html += `<section class="card muted">Nenhum programa ainda.</section>`;
+  for (const p of state.programs) {
+    const segs = segmentsOf(p);
+    const inRange = calDay >= LB.startDateOf(segs) && calDay <= LB.endDateOf(segs);
+    const mine = markSet(p.cloudId, user.uid).has(calDay);
+    const together = markSet(p.cloudId, "together").has(calDay);
+    const readers = otherReaders(p, calDay);
+    html += `<section class="card"><div class="row">
+      <span class="dot" style="width:12px;height:12px;border-radius:50%;background:${cssColor(programColor(p))};flex:none"></span>
+      <span class="grow"><span class="bold">${esc(p.name)}</span><br>
+      <span class="muted small">${inRange ? esc(LB.readingFor(segs, calDay)) : esc(LB.readingFor(segs, calDay))}</span>
+      ${readers.length ? `<br><span class="readers">${esc(LB.readersLabel(readers, calDay === today))}</span>` : ""}</span>
+      ${inRange ? `<button class="circle small" data-action="read" data-id="${esc(p.cloudId)}" data-date="${calDay}" aria-label="Abrir leitura">📖</button>
+      ${p.shared ? `<button class="mark-circle" style="width:40px;height:40px;background:${together ? cssColor(programColor(p)) : "transparent"};border-color:${cssColor(programColor(p))};color:${together ? "#fff" : cssColor(programColor(p))}" data-action="mark-together" data-id="${esc(p.cloudId)}" data-date="${calDay}">${together ? "✓" : esc(LB.normalizeSharedSymbol(p.sharedSymbol))}</button>` : ""}
+      <button class="mark-circle ${mine ? "done" : ""}" style="width:40px;height:40px" data-action="mark" data-id="${esc(p.cloudId)}" data-date="${calDay}">${mine ? "✓" : ""}</button>` : ""}
+    </div></section>`;
+  }
+  return html;
+}
+function completedReadings() {
+  const raw = (state.userDoc && state.userDoc.completedReadings) || "";
+  return raw.split("\n").filter(Boolean).map(line => {
+    const p = line.split("|");
+    return { title: p[0] || "Leitura completa", start: p[1] || "", end: p[2] || "" };
+  });
+}
+function saveCompletedReadings(list) {
+  state.userDoc = Object.assign({}, state.userDoc, {
+    completedReadings: list.map(r => [r.title, r.start, r.end].join("|")).join("\n") });
+  pushUserDoc(); render();
+}
+function achievementsHtml() {
+  const readings = completedReadings();
+  const completed = readings.length;
+  let markedDays = 0;
+  for (const p of state.programs) markedDays += allMarks(p).size;
+  const firstMarks = state.programs.length ? allMarks(state.programs[0]) : new Set();
+  const streak = LB.currentStreak(firstMarks, LB.todayLocal());
+  const booksDone = Math.min(66, Math.floor(firstMarks.size / 12));
+  const A = (title, desc, unlocked) => ({ title, desc, unlocked });
+  const sections = [
+    ["Sequência de dias", [
+      A("Início humilde", "Você leu a Bíblia por 3 dias consecutivos!", streak >= 3),
+      A("Começo nobre", "Você leu a Bíblia por 7 dias consecutivos!", streak >= 7),
+      A("No caminho", "Você leu a Bíblia por duas semanas consecutivas!", streak >= 14),
+      A("Leitor lunar", "Você leu a Bíblia por 30 dias consecutivos!", streak >= 30),
+      A("Estudo épico", "Você leu a Bíblia durante 90 dias seguidos!", streak >= 90),
+      A("Ótimo estudante", "Você estudou a Bíblia durante 180 dias seguidos!", streak >= 180),
+      A("Mestre da leitura", "Você leu a Bíblia todos os dias durante um ano!", streak >= 365),
+      A("Campeão da leitura", "Você leu a Bíblia diariamente sem parar durante 2 anos!", streak >= 730)]],
+    ["Livros terminados", [
+      A("Um livro", "Você leu todos os capítulos de 1 livro!", booksDone >= 1),
+      A("Cinco livros", "Você leu todos os capítulos de 5 livros!", booksDone >= 5),
+      A("Dez livros", "Você leu todos os capítulos de 10 livros!", booksDone >= 10),
+      A("Vinte livros", "Você leu todos os capítulos de 20 livros!", booksDone >= 20),
+      A("Trinta livros", "Você leu todos os capítulos de 30 livros!", booksDone >= 30)]],
+    ["Grupos de livros", [
+      A("Amigo por correspondência", "Você leu todas as cartas de Paulo!", completed >= 1),
+      A("Poeta", "Você leu todos os livros poéticos!", completed >= 1),
+      A("Realeza", "Você terminou a leitura dos livros: Samuel, Reis e Crônicas.", completed >= 1),
+      A("Profetas menores", "Você terminou a leitura de todos os profetas menores!", completed >= 1),
+      A("Evangelista", "Você estudou profundamente todos os quatro evangelhos!", completed >= 1),
+      A("Erudito hebraico", "Você leu todas as Escrituras Hebraico-Aramaicas!", completed >= 1),
+      A("Erudito grego", "Você leu todas as Escrituras Gregas Cristãs!", completed >= 1)]],
+    ["Bíblia inteira", [
+      A("Estudante diligente", "Você leu a Bíblia inteira!", completed >= 1),
+      A("Mestre da Bíblia", "Você leu a Bíblia inteira em um ano!", completed >= 1),
+      A("10 vezes a Bíblia", "Você leu a Bíblia inteira 10 vezes! 🎉", completed >= 10),
+      A("20 vezes a Bíblia", "Você leu a Bíblia inteira 20 vezes!", completed >= 20),
+      A("30 vezes a Bíblia", "Você leu a Bíblia inteira 30 vezes!", completed >= 30),
+      A("40 vezes a Bíblia", "Você leu a Bíblia inteira 40 vezes!", completed >= 40)]],
+    ["Total de dias de leitura", [
+      A("Ótima conquista!", "Que grande conquista! Você já leu por 30 dias!", markedDays >= 30),
+      A("Campeão da leitura", "Continue assim! Você já leu por 100 dias!", markedDays >= 100),
+      A("Herói espiritual", "Você é um herói! 500 dias de leitura da Bíblia!", markedDays >= 500),
+      A("Fé invencível", "Você alcançou 1000 dias em sua leitura da Bíblia!", markedDays >= 1000),
+      A("Fenômeno espiritual", "Você é um fenômeno espiritual! 5000 dias de leitura da Bíblia!", markedDays >= 5000)]]];
+  let html = header("Conquistas", "Sua história de leitura, celebrada 🏅");
+  html += `<section class="card"><p class="bold" style="font-size:17px;margin:0">📚 Bíblia lida por completo: ${completed} ${completed === 1 ? "vez" : "vezes"}</p>
+    <p class="muted" style="margin:6px 0 0">Dias de leitura: ${markedDays} · Sequência atual: ${streak} dias</p></section>`;
+  for (const [title, items] of sections) {
+    html += `<h2 class="sec">${esc(title)}</h2>`;
+    for (const a of items) html += `<section class="card ach ${a.unlocked ? "" : "locked"}" style="padding:12px 14px;margin:8px 0">
+      <span class="medal">${a.unlocked ? "🏅" : "⚪"}</span>
+      <span><span class="bold">${esc(a.title)}</span><br><span class="muted small">${esc(a.desc)}</span></span></section>`;
+  }
+  html += `<section class="card"><p class="bold" style="margin-top:0">📜 Registro de leituras completas</p>`;
+  readings.forEach((r, i) => {
+    html += `<div class="row" style="margin:8px 0"><span class="grow">✓ ${esc(r.title)}<br>
+      <span class="muted small">${esc(r.start || "?")} → ${esc(r.end || "?")}</span></span>
+      <button class="btn danger small" data-action="reading-delete" data-index="${i}">Excluir</button></div>`;
+  });
+  html += `<label class="flabel">Data de início</label><input class="field" id="reg-start" placeholder="11/01/2025">
+    <label class="flabel">Data de término</label><input class="field" id="reg-end" placeholder="10/01/2026">
+    <div style="margin-top:14px"><button class="btn small" data-action="reading-add">＋ Registrar leitura</button></div></section>`;
+  return html;
+}
+function groupHtml(index, title, sub, body) {
+  const open = openGroup === index;
+  return `<section class="card"><button class="group-head" data-action="group" data-index="${index}">
+    <span class="grow"><span class="t">${esc(title)}</span><br><span class="s">${esc(sub)}</span></span>
+    <span style="font-size:20px" class="muted">${open ? "▾" : "▸"}</span></button>
+    ${open ? `<div style="margin-top:14px">${body}</div>` : ""}</section>`;
+}
+function settingsHtml() {
+  let html = header("Ajustes", "Conta e programas ⚙️");
+  const last = state.lastSync ? new Date(state.lastSync).toLocaleString("pt-BR") : "ainda não";
+  const account = `<div class="row">${user.photo ? `<img class="avatar" style="margin:0;width:44px;height:44px" src="${esc(user.photo)}" alt="">` : ""}
+    <span class="grow"><span class="bold">${esc(user.name || "")}</span><br><span class="muted small">${esc(user.email || "")}</span></span></div>
+    <p class="muted small">Última sincronização: ${esc(last)}${state.pending.length ? " · " + state.pending.length + " mudança(s) esperando envio" : ""}</p>
+    <div class="row" style="flex-wrap:wrap">
+      <button class="btn sec small" data-action="sync">Sincronizar agora</button>
+      <button class="btn sec small" data-action="join">Entrar com código</button>
+      <button class="btn danger small" data-action="signout">Sair da conta</button></div>`;
+  html += groupHtml(0, "👤 Conta e sincronização", "Conectado · sincronização e código de convite", account);
+  let programs = `<div class="row"><span class="grow bold">📚 ${state.programs.length} ${state.programs.length === 1 ? "programa" : "programas"}</span>
+    <button class="btn small" data-action="new-program">＋ Novo programa</button></div>`;
+  for (const p of state.programs) {
+    const color = programColor(p), stroke = programStroke(p);
+    const owner = p.ownerUid === user.uid;
+    programs += `<div style="border-top:1px solid var(--line);margin-top:16px;padding-top:14px">
+      <div class="prog-head"><span class="prog-name grow">${esc(p.name)}</span>${avatarsHtml(p)}</div>
+      <div class="muted small">${p.shared ? "Compartilhado " + esc(LB.normalizeSharedSymbol(p.sharedSymbol)) : "Pessoal"}${owner ? "" : " · criado por " + esc(memberName(p, p.ownerUid))}</div>
+      <label class="flabel">Cor</label><div class="swatches">
+        ${PALETTE.map((c, i) => `<button class="swatch ${c === color ? "sel" : ""}" style="background:${cssColor(c)}" data-action="color" data-id="${esc(p.cloudId)}" data-color="${c}" aria-label="${PALETTE_NAMES[i]}">${c === color ? "✓" : ""}</button>`).join("")}
+      </div>
+      <label class="flabel">Traço no calendário</label><div class="row">
+        ${STROKES.map((s, i) => `<button class="stroke-opt ${i === stroke ? "sel" : ""}" data-action="stroke" data-id="${esc(p.cloudId)}" data-stroke="${i}" aria-label="${s}">${["⠿", "━", "〰", "⬤"][i]}</button>`).join("")}
+      </div>
+      ${p.shared ? `<label class="flabel">Símbolo do compartilhado</label><div class="row">
+        ${LB.SHARED_SYMBOLS.map(s => `<button class="circle ${LB.normalizeSharedSymbol(p.sharedSymbol) === s ? "on" : ""}" style="${LB.normalizeSharedSymbol(p.sharedSymbol) === s ? "background:" + cssColor(color) : ""}" data-action="symbol" data-id="${esc(p.cloudId)}" data-symbol="${s}">${s}</button>`).join("")}
+      </div>` : ""}
+      <div class="row" style="flex-wrap:wrap;margin-top:16px">
+        <button class="btn sec small" data-action="config" data-id="${esc(p.cloudId)}">⚙️ Configurar</button>
+        ${p.shared && owner ? `<button class="btn sec small" data-action="invite" data-id="${esc(p.cloudId)}">Gerar código de convite</button>` : ""}
+        ${owner ? `<button class="btn danger small" data-action="delete-program" data-id="${esc(p.cloudId)}">Excluir programa</button>`
+                : `<button class="btn danger small" data-action="leave-program" data-id="${esc(p.cloudId)}">Sair deste programa</button>`}
+      </div></div>`;
+  }
+  html += groupHtml(1, "📚 Programas de Leitura",
+    state.programs.length ? state.programs.length + " programa(s) · cor, traço e opções" : "Nenhum programa ainda", programs);
+  html += groupHtml(2, "ℹ️ Sobre",
+    "Versão web para iPhone e navegador",
+    `<p class="muted">Mesmos programas e marcações do aplicativo Android, sincronizando pela sua conta Google.
+     O texto da Bíblia fica guardado neste aparelho depois da primeira preparação.
+     Widget, lembrete e aviso do amigo são só do aplicativo Android.</p>
+     <button class="btn sec small" data-action="bible-redownload">Baixar a Bíblia de novo</button>`);
+  return html;
+}
+/* Bíblia Rápida enxuta: buscar livro/capítulo/versículo */
+let quick = { stage: "book", book: -1, chapter: 0, verse: 0, verseEnd: 0, query: "" };
+function quickSuggestions(q) {
+  const nq = LB.normalizeText(q).replace(/\s+/g, "");
+  if (!nq) return [];
+  return LB.BOOKS.map((name, i) => ({ name, i }))
+    .filter(b => LB.normalizeText(b.name).replace(/\s+/g, "").startsWith(nq)
+      || LB.normalizeText(LB.ABBR[b.i]).replace(/[.\s]/g, "").startsWith(nq));
+}
+function quickHtml() {
+  let html = header("Bíblia Rápida", "Ache o versículo rapidinho 🔍");
+  if (!bible) return html + bibleGateHtml();
+  const ref = quick.book >= 0
+    ? LB.BOOKS[quick.book] + (quick.chapter ? " " + quick.chapter : "") + (quick.verse ? ":" + quick.verse : "")
+    : "";
+  html += `<div class="searchbox"><div class="refline">${esc(ref || "Digite o livro…")}</div>
+    <div class="searchrow"><span style="font-size:22px">🔍</span>
+    <input id="q" placeholder="Livro, capítulo, versículo" value="${esc(quick.query)}" autocomplete="off"></div>
+    <div class="suggs" id="suggs"></div></div>`;
+  if (quick.stage === "book") {
+    html += `<h2 class="sec">Escrituras Hebraicas</h2><div class="bookgrid">`
+      + LB.BOOKS.slice(0, 39).map((n, i) => `<button data-action="quick-book" data-book="${i}">${esc(LB.ABBR[i])}<small>${esc(n)}</small></button>`).join("") + "</div>";
+    html += `<h2 class="sec">Escrituras Gregas</h2><div class="bookgrid">`
+      + LB.BOOKS.slice(39).map((n, i) => `<button data-action="quick-book" data-book="${i + 39}">${esc(LB.ABBR[i + 39])}<small>${esc(n)}</small></button>`).join("") + "</div>";
+  } else if (quick.stage === "chapter") {
+    html += `<h2 class="sec">Capítulo</h2><div class="numgrid">`
+      + Array.from({ length: LB.CHAPTERS[quick.book] }, (_, i) =>
+        `<button data-action="quick-chapter" data-chapter="${i + 1}">${i + 1}</button>`).join("") + "</div>";
+  } else if (quick.stage === "verse") {
+    const global = LB.globalChapter(quick.book, quick.chapter);
+    const verses = chapterVerses(global);
+    const first = verses.findIndex(v => String(v || "").trim()) + 1 || 1;
+    html += `<h2 class="sec">Versículo</h2><div class="numgrid">`
+      + Array.from({ length: verses.length - first + 1 }, (_, i) =>
+        `<button data-action="quick-verse" data-verse="${first + i}">${first + i}</button>`).join("") + "</div>";
+  } else if (quick.stage === "read") {
+    const global = LB.globalChapter(quick.book, quick.chapter);
+    const verses = chapterVerses(global);
+    html += `<div class="read-tools">
+      <button class="circle" data-action="quick-prev" aria-label="Capítulo anterior">‹</button>
+      <span class="grow bold" style="text-align:center">${esc(LB.chapterName(global))}</span>
+      <button class="circle" data-action="quick-copy" aria-label="Copiar referência e texto">📋</button>
+      <button class="circle" data-action="quick-next" aria-label="Próximo capítulo">›</button></div>
+      <article class="chapter" style="font-size:${state.fontSize}px">`;
+    verses.forEach((text, i) => {
+      const v = i + 1;
+      if (!String(text || "").trim()) return;
+      const hl = quick.verse && v >= quick.verse && v <= (quick.verseEnd || quick.verse);
+      html += `<p class="verse ${hl ? "hl" : ""}" ${v === quick.verse ? 'id="quick-target"' : ""}><span class="vnum">${v}</span>${esc(text)}</p>`;
+    });
+    html += "</article>";
+  }
+  return html;
+}
+function loginHtml() {
+  return header("Leitura da Bíblia", "Sua leitura, em qualquer aparelho 📖")
+    + `<section class="card empty"><div class="big">📖</div>
+    <p class="bold">Entre com a sua conta Google</p>
+    <p class="muted">Os mesmos programas, marcações e comentários do aplicativo Android aparecem aqui.</p>
+    <button class="btn wide" data-action="signin">Entrar com o Google</button></section>`;
+}
+function render() {
+  const app = $("#app");
+  if (!user) { app.innerHTML = loginHtml(); return; }
+  const views = { home: homeHtml, calendar: calendarHtml, achievements: achievementsHtml,
+    settings: settingsHtml, reading: readingHtml, schedule: scheduleHtml, quick: quickHtml };
+  const navScreen = ["home", "calendar", "achievements", "settings"].includes(screen) ? screen
+    : screen === "schedule" || screen === "reading" ? "home" : screen;
+  app.innerHTML = (views[screen] || homeHtml)()
+    + `<nav class="bottom">${NAV.map(([id, ic, label]) =>
+      `<button class="${navScreen === id ? "on" : ""}" data-action="nav" data-screen="${id}"><span class="ic">${ic}</span>${label}</button>`).join("")}</nav>`;
+  if (screen === "schedule") {
+    const t = $("#sched-today");
+    if (t && !render._schedScrolled) { t.scrollIntoView({ block: "center" }); render._schedScrolled = true; }
+  } else render._schedScrolled = false;
+  if (screen === "quick") {
+    const q = $("#q");
+    if (q) {
+      q.addEventListener("input", () => {
+        quick.query = q.value;
+        const suggs = quick.stage === "book" ? quickSuggestions(q.value) : [];
+        $("#suggs").innerHTML = suggs.slice(0, 8).map(b =>
+          `<button data-action="quick-book" data-book="${b.i}">${esc(b.name)}</button>`).join("");
+        if (suggs.length === 1 && q.value.trim().length >= 2) pickQuickBook(suggs[0].i);
+      });
+      q.addEventListener("keydown", e => {
+        if (e.key !== "Enter") return;
+        const n = parseInt(q.value, 10);
+        if (quick.stage === "chapter" && n >= 1 && n <= LB.CHAPTERS[quick.book]) pickQuickChapter(n);
+        else if (quick.stage === "verse" && n >= 1) pickQuickVerse(n);
+        else if (quick.stage === "book") {
+          const s = quickSuggestions(q.value);
+          if (s.length) pickQuickBook(s[0].i);
+        }
+      });
+    }
+    const target = $("#quick-target");
+    if (target) target.scrollIntoView({ block: "center" });
+  }
+  const ct = $("#comment-text");
+  if (ct && readingCtx) ct.addEventListener("input", () => {
+    const key = readingCtx.cloudId + "|" + readingCtx.date;
+    commentDrafts[key] = { text: ct.value, reference: ($("#comment-ref") || {}).value || "" };
+  });
+}
+function pickQuickBook(book) {
+  quick.book = book; quick.chapter = 0; quick.verse = 0; quick.verseEnd = 0; quick.query = "";
+  if (LB.CHAPTERS[book] === 1) { quick.chapter = 1; quick.stage = "verse"; }
+  else quick.stage = "chapter";
+  render();
+}
+function pickQuickChapter(chapter) {
+  quick.chapter = chapter; quick.verse = 0; quick.query = ""; quick.stage = "verse"; render();
+}
+function pickQuickVerse(verse) {
+  quick.verse = verse; quick.verseEnd = verse; quick.query = ""; quick.stage = "read"; render();
+}
+
+/* ---------- diálogos ---------- */
+function showDialog(html) {
+  let dlg = $("#dlg");
+  if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "dlg"; document.body.appendChild(dlg); }
+  dlg.innerHTML = html;
+  dlg.showModal();
+  return dlg;
+}
+const closeDialog = () => { const d = $("#dlg"); if (d && d.open) d.close(); };
+function programFormHtml(p) {
+  const creating = !p;
+  const segs = p ? segmentsOf(p) : null;
+  const startChapter = p ? (p.startChapter || 0) : 0;
+  const book = LB.bookIndexOf(startChapter), chapter = LB.chapterOf(startChapter);
+  return `<h3>${creating ? "＋ Novo programa" : "⚙️ Configurar programa"}</h3>
+  <label class="flabel">Nome</label>
+  <input class="field" id="pf-name" maxlength="40" value="${esc(p ? p.name : "Novo programa")}">
+  <label class="flabel">Tipo de programação (quantidade por dia)</label>
+  <select class="field" id="pf-years">${[1,2,3,4,5].map(y =>
+    `<option value="${y}" ${p && p.years === y ? "selected" : ""}>Sequencial (${y} ${y === 1 ? "ano" : "anos"}) · ≈${Math.round(LB.calibratedCharsPerDay(y) / LB.CHARS_PER_MINUTE)} min/dia</option>`).join("")}</select>
+  <label class="flabel">Começar em (pode ser no meio da Bíblia)</label>
+  <div class="row"><select class="field grow" id="pf-book">${LB.BOOKS.map((n, i) =>
+    `<option value="${i}" ${i === book ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
+  <select class="field" id="pf-chapter" style="width:96px;flex:none"></select></div>
+  <label class="flabel">Data de início</label>
+  <input class="field" type="date" id="pf-date" value="${esc(p ? p.startDate : LB.todayLocal())}">
+  <label class="row" style="margin-top:16px;gap:10px">
+    <input type="checkbox" id="pf-shared" ${p && p.shared ? "checked" : ""} ${p && p.ownerUid !== user.uid ? "disabled" : ""} style="width:22px;height:22px">
+    <span>Programa compartilhado (outra pessoa pode entrar com código)</span></label>
+  ${p && p.ownerUid !== user.uid ? `<p class="muted small">Só quem criou o programa pode mudar isso.</p>` : ""}
+  <p class="muted small" id="pf-preview"></p>
+  <div class="dlg-actions">
+    <button class="btn sec small" data-action="dlg-close">Cancelar</button>
+    <button class="btn small" data-action="${creating ? "program-create" : "program-save"}" ${p ? `data-id="${esc(p.cloudId)}"` : ""}>${creating ? "Criar programa" : "Salvar"}</button>
+  </div>`;
+}
+function wireProgramForm(p) {
+  const bookSel = $("#pf-book"), chSel = $("#pf-chapter");
+  const fillChapters = () => {
+    const book = Number(bookSel.value);
+    const current = p && LB.bookIndexOf(p.startChapter || 0) === book ? LB.chapterOf(p.startChapter || 0) : 1;
+    chSel.innerHTML = Array.from({ length: LB.CHAPTERS[book] }, (_, i) =>
+      `<option value="${i + 1}" ${i + 1 === current ? "selected" : ""}>${i + 1}</option>`).join("");
+    preview();
+  };
+  const preview = () => {
+    const years = Number($("#pf-years").value);
+    const startChapter = LB.globalChapter(Number(bookSel.value), Number(chSel.value || 1));
+    const startDate = $("#pf-date").value || LB.todayLocal();
+    const segs = LB.initialFrom(startDate, startChapter, years);
+    $("#pf-preview").textContent = "De " + LB.chapterName(startChapter) + " até Apocalipse · "
+      + LB.totalDaysOf(segs) + " dias · termina em " + fmtBR(LB.endDateOf(segs)) + ".";
+  };
+  bookSel.addEventListener("change", fillChapters);
+  chSel.addEventListener("change", preview);
+  $("#pf-years").addEventListener("change", preview);
+  $("#pf-date").addEventListener("change", preview);
+  fillChapters();
+}
+function readProgramForm() {
+  return { name: $("#pf-name").value.trim().slice(0, 40),
+    years: Number($("#pf-years").value),
+    startChapter: LB.globalChapter(Number($("#pf-book").value), Number($("#pf-chapter").value)),
+    startDate: $("#pf-date").value || LB.todayLocal(),
+    shared: $("#pf-shared").checked };
+}
+
+/* ---------- eventos ---------- */
+document.addEventListener("click", async e => {
+  const el = e.target.closest("[data-action]");
+  if (!el) return;
+  const action = el.dataset.action, id = el.dataset.id, date = el.dataset.date;
+  const p = id ? programById(id) : null;
+  try {
+    if (action === "signin") await signIn();
+    else if (action === "signout") { await auth.signOut(); }
+    else if (action === "nav") { screen = el.dataset.screen; if (screen !== "settings") openGroup = -1; render(); window.scrollTo(0, 0); }
+    else if (action === "group") { const i = Number(el.dataset.index); openGroup = openGroup === i ? -1 : i; render(); }
+    else if (action === "sync") { syncbar("Sincronizando…"); await syncNow(true); }
+    else if (action === "read") { readingCtx = { cloudId: id, date }; screen = "reading"; render(); window.scrollTo(0, 0); ensureBible(); }
+    else if (action === "schedule") { scheduleCtx = { cloudId: id }; screen = "schedule"; render._schedScrolled = false; render(); }
+    else if (action === "comment") { readingCtx = { cloudId: id, date }; screen = "reading"; render(); ensureBible();
+      setTimeout(() => { const t = $("#comment-text"); if (t) { t.scrollIntoView({ block: "center" }); t.focus(); } }, 60); }
+    else if (action === "mark") toggleMark(p, date, false);
+    else if (action === "mark-together") toggleMark(p, date, true);
+    else if (action === "mark-all-overdue") {
+      const segs = segmentsOf(p), today = LB.todayLocal();
+      const overdue = [];
+      for (let i = 0; i < LB.totalDaysOf(segs); i++) {
+        const d = LB.addDays(LB.startDateOf(segs), i);
+        if (d < today && !allMarks(p).has(d)) overdue.push(d);
+      }
+      if (confirm("Marcar " + overdue.length + " dias atrasados como lidos?")) {
+        const set = markSet(p.cloudId, user.uid);
+        overdue.forEach(d => set.add(d));
+        marksOf(p.cloudId)[user.uid] = Array.from(set).sort();
+        saveState(); render();
+        for (const d of overdue) writeOp({ id: "mark:" + p.cloudId + ":" + d + ":" + user.uid,
+          kind: "mark", cloudId: p.cloudId, date: d, markUid: user.uid, read: true });
+      }
+    }
+    else if (action === "copy") {
+      await ensureBible();
+      if (!bible) { toast("Prepare o texto da Bíblia primeiro."); return; }
+      const range = LB.verseRangeFor(segmentsOf(p), date);
+      const text = LB.listeningText(p.name, range, chapterVerses);
+      if (!text) { toast("Nada para copiar neste dia."); return; }
+      try { await navigator.clipboard.writeText(text); }
+      catch (err) {
+        const ta = document.createElement("textarea");
+        ta.value = text; document.body.appendChild(ta); ta.select();
+        document.execCommand("copy"); ta.remove();
+      }
+      toast("Leitura copiada — é só colar no aplicativo de leitura 📋");
+    }
+    else if (action === "font-minus" || action === "font-plus") {
+      state.fontSize = Math.max(14, Math.min(30, state.fontSize + (action === "font-plus" ? 1 : -1)));
+      saveState(); render(); pushUserDoc();
+    }
+    else if (action === "comment-save") {
+      saveComment(p, date, $("#comment-text").value.trim(), $("#comment-ref").value.trim());
+    }
+    else if (action === "comment-delete") {
+      if (confirm("Excluir o seu comentário deste dia?")) saveComment(p, date, "", "");
+    }
+    else if (action === "cal-prev" || action === "cal-next") {
+      const [y, m] = calMonth.split("-").map(Number);
+      const d = new Date(Date.UTC(y, m - 1 + (action === "cal-next" ? 1 : -1), 1));
+      calMonth = d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0");
+      render();
+    }
+    else if (action === "cal-day") { calDay = date; render(); }
+    else if (action === "members") {
+      const names = (p.memberUids || []).filter(u => (p.memberNames || {})[u] !== "__leave__")
+        .map(u => memberName(p, u));
+      toast("No programa: " + LB.joinNames(names));
+    }
+    else if (action === "rename") {
+      const name = prompt("Nome do programa", p.name);
+      if (name && name.trim()) { p.name = name.trim().slice(0, 40); pushProgram(p); render(); }
+    }
+    else if (action === "new-program") { showDialog(programFormHtml(null)); wireProgramForm(null); }
+    else if (action === "config") { showDialog(programFormHtml(p)); wireProgramForm(p); }
+    else if (action === "program-create") {
+      const form = readProgramForm();
+      if (!form.name) { toast("Escreva um nome para o programa."); return; }
+      closeDialog(); await createProgram(form); screen = "home"; render();
+    }
+    else if (action === "program-save") {
+      const form = readProgramForm();
+      if (!form.name) { toast("Escreva um nome para o programa."); return; }
+      const scheduleChanged = form.years !== p.years || form.startChapter !== p.startChapter
+        || form.startDate !== p.startDate;
+      if (scheduleChanged && !confirm("Refazer a programação?\n\nAs marcações de dias passados ficam guardadas; as de hoje em diante serão removidas, porque a leitura de cada dia muda.")) return;
+      p.name = form.name;
+      if (p.ownerUid === user.uid) p.shared = form.shared;
+      if (scheduleChanged) {
+        p.years = form.years; p.startChapter = form.startChapter; p.startDate = form.startDate;
+        p.segments = LB.serializeSegments(LB.initialFrom(form.startDate, form.startChapter, form.years));
+        const today = LB.todayLocal();
+        for (const kind of [user.uid, "together"]) {
+          const kept = (marksOf(p.cloudId)[kind] || []).filter(d => d < today);
+          const removed = (marksOf(p.cloudId)[kind] || []).filter(d => d >= today);
+          marksOf(p.cloudId)[kind] = kept;
+          for (const d of removed) writeOp({ id: "mark:" + p.cloudId + ":" + d + ":" + kind,
+            kind: "mark", cloudId: p.cloudId, date: d, markUid: kind, read: false });
+        }
+      }
+      closeDialog(); pushProgram(p); render();
+      toast("Programa salvo ✓");
+    }
+    else if (action === "color" || action === "stroke") {
+      const localId = LB.localIdFor(p.cloudId, p.ownerUid, user.uid);
+      state.settings[localId] = Object.assign({ color: programColor(p), stroke: programStroke(p) },
+        state.settings[localId]);
+      if (action === "color") state.settings[localId].color = Number(el.dataset.color);
+      else state.settings[localId].stroke = Number(el.dataset.stroke);
+      saveState(); render(); pushUserDoc();
+    }
+    else if (action === "symbol") {
+      p.sharedSymbol = el.dataset.symbol; pushProgram(p); render();
+    }
+    else if (action === "invite") {
+      const code = await generateInvite(p);
+      showDialog(`<h3>Código de convite</h3>
+        <p class="muted">Passe este código para a pessoa entrar no programa “${esc(p.name)}”. Ele vale uma vez; para outra pessoa, gere outro.</p>
+        <div class="code-big">${esc(LB.formatInviteCode(code))}</div>
+        <div class="dlg-actions">
+          <button class="btn sec small" data-action="copy-code" data-code="${esc(LB.formatInviteCode(code))}">Copiar código</button>
+          <button class="btn small" data-action="dlg-close">Pronto</button></div>`);
+    }
+    else if (action === "copy-code") {
+      try { await navigator.clipboard.writeText(el.dataset.code); toast("Código copiado ✓"); } catch (err) {}
+    }
+    else if (action === "join") {
+      showDialog(`<h3>Entrar com código</h3>
+        <p class="muted">Digite o código de convite que você recebeu.</p>
+        <input class="field" id="join-code" placeholder="ABCD-EFGH-JKMN" style="text-transform:uppercase;text-align:center;font-size:20px;font-weight:800;letter-spacing:2px">
+        <div class="dlg-actions">
+          <button class="btn sec small" data-action="dlg-close">Cancelar</button>
+          <button class="btn small" data-action="join-confirm">Entrar</button></div>`);
+      setTimeout(() => { const i = $("#join-code"); if (i) i.focus(); }, 60);
+    }
+    else if (action === "join-confirm") {
+      const name = await joinWithCode($("#join-code").value);
+      closeDialog(); screen = "home"; render();
+      toast("Você entrou em “" + name + "” 🎉");
+    }
+    else if (action === "delete-program") {
+      if (confirm("Excluir o programa “" + p.name + "” para todo mundo?\n\nMarcações e comentários somem para todos. Não tem como desfazer.")) {
+        await deleteProgram(p); toast("Programa excluído.");
+      }
+    }
+    else if (action === "leave-program") {
+      if (confirm("Sair do programa “" + p.name + "”?\n\nEle some daqui; para os outros, continua igual.")) {
+        await leaveProgram(p); toast("Você saiu do programa.");
+      }
+    }
+    else if (action === "reading-add") {
+      const list = completedReadings();
+      list.push({ title: "Leitura completa nº " + (list.length + 1),
+        start: $("#reg-start").value.trim(), end: $("#reg-end").value.trim() });
+      saveCompletedReadings(list);
+      toast("📚 Leitura registrada! Agora são " + list.length + " vezes a Bíblia inteira.");
+    }
+    else if (action === "reading-delete") {
+      const list = completedReadings();
+      list.splice(Number(el.dataset.index), 1);
+      saveCompletedReadings(list);
+    }
+    else if (action === "quick") { screen = "quick"; quick = { stage: "book", book: -1, chapter: 0, verse: 0, verseEnd: 0, query: "" }; render(); ensureBible(); }
+    else if (action === "quick-book") pickQuickBook(Number(el.dataset.book));
+    else if (action === "quick-chapter") pickQuickChapter(Number(el.dataset.chapter));
+    else if (action === "quick-verse") pickQuickVerse(Number(el.dataset.verse));
+    else if (action === "quick-prev" || action === "quick-next") {
+      let global = LB.globalChapter(quick.book, quick.chapter) + (action === "quick-next" ? 1 : -1);
+      global = Math.max(0, Math.min(LB.TOTAL_CHAPTERS - 1, global));
+      quick.book = LB.bookIndexOf(global); quick.chapter = LB.chapterOf(global);
+      quick.verse = 0; quick.verseEnd = 0; render(); window.scrollTo(0, 0);
+    }
+    else if (action === "quick-copy") {
+      const global = LB.globalChapter(quick.book, quick.chapter);
+      const verses = chapterVerses(global);
+      const from = quick.verse || 1, to = quick.verseEnd || from;
+      const text = LB.chapterName(global) + (quick.verse ? ":" + from + (to > from ? "–" + to : "") : "")
+        + " — " + verses.slice(from - 1, to).filter(Boolean).join(" ");
+      try { await navigator.clipboard.writeText(text); toast("Texto copiado 📋"); } catch (err) {}
+    }
+    else if (action === "bible-retry") { bibleState = "idle"; ensureBible(); }
+    else if (action === "bible-redownload") {
+      bible = null; bibleState = "idle";
+      try { await idbSet("bible-v1", null); } catch (e) {}
+      toast("Baixando a Bíblia de novo…");
+      ensureBible();
+    }
+    else if (action === "dlg-close") closeDialog();
+  } catch (err) {
+    toast(friendlyError(err));
+  }
+});
+
+/* ---------- início ---------- */
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && user) syncNow(false);
+});
+window.addEventListener("online", () => { if (user) syncNow(false); });
+setInterval(() => { if (user && !document.hidden) syncNow(false); }, 5 * 60000);
+if (auth) {
+  auth.getRedirectResult().catch(e => toast("Não consegui entrar: " + friendlyError(e)));
+  auth.onAuthStateChanged(u => {
+    if (u) {
+      const changedAccount = !user || user.uid !== u.uid;
+      user = { uid: u.uid, name: u.displayName || "", email: u.email || "", photo: u.photoURL || "" };
+      if (changedAccount) { state = loadState(u.uid); screen = "home"; }
+      render();
+      syncNow(false);
+      ensureBible();
+    } else {
+      user = null; state = emptyState(); screen = "home";
+      render();
+    }
+  });
+} else {
+  render();
+}
