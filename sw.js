@@ -1,7 +1,7 @@
 "use strict";
 /* Shell offline: a página abre sem internet (dados em cache no
    navegador + Bíblia indexada). Sincronização precisa de internet. */
-const CACHE = "leitura-biblia-web-v3";
+const CACHE = "leitura-biblia-web-v4";
 const SHELL = ["./", "./index.html", "./app.js", "./logic.js",
   "./manifest.webmanifest", "./icon.svg"];
 self.addEventListener("install", e => {

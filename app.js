@@ -775,8 +775,8 @@ function programStats(p) {
   return { segs, total, done, overdue, percent, today };
 }
 
-function jwButtonHtml(p, date, small) {
-  const range = LB.verseRangeFor(segmentsOf(p), date);
+function jwButtonHtml(p, date, small, segs) {
+  const range = LB.verseRangeFor(segs || segmentsOf(p), date);
   if (!range) return "";
   return `<button class="circle jw${small ? " small" : ""}" data-action="jw" data-id="${esc(p.cloudId)}" data-date="${date}" aria-label="Abrir esta leitura no JW Library" title="Abrir no JW Library"><svg width="${small ? 26 : 30}" height="${small ? 26 : 30}" viewBox="0 0 48 48" aria-hidden="true"><path fill="#fff" d="M24 15.5C20.5 12.8 15.8 12.2 11.5 13.4v19.2c4.3-1.2 9-.6 12.5 2.1z"/><path fill="#fff" d="M24 15.5c3.5-2.7 8.2-3.3 12.5-2.1v19.2c-4.3-1.2-9-.6-12.5 2.1z"/><path stroke="#5B3A8E" stroke-width="1.6" d="M24 15.5v19.2"/></svg></button>`;
 }
@@ -930,12 +930,22 @@ const MONTHS = ["janeiro","fevereiro","março","abril","maio","junho","julho","a
 function scheduleHtml() {
   const p = programById(scheduleCtx.cloudId);
   if (!p) { screen = "home"; return homeHtml(); }
+  /* Conjuntos prontos uma vez só: montar centenas de linhas
+     recalculando marcações/comentários/segmentos por linha travava
+     o clique no celular e parecia que nada acontecia. */
   const segs = segmentsOf(p), today = LB.todayLocal();
   const total = LB.totalDaysOf(segs);
+  const start = LB.startDateOf(segs);
+  const mineSet = markSet(p.cloudId, user.uid);
+  const togetherSet = markSet(p.cloudId, "together");
+  const commentDates = new Set((state.comments[p.cloudId] || [])
+    .filter(c => !c.deleted).map(c => c.date));
+  const colorCss = cssColor(programColor(p));
+  const symbol = LB.normalizeSharedSymbol(p.sharedSymbol);
   const overdue = [];
   for (let i = 0; i < total; i++) {
-    const d = LB.addDays(LB.startDateOf(segs), i);
-    if (d < today && !allMarks(p).has(d)) overdue.push(d);
+    const d = LB.addDays(start, i);
+    if (d < today && !mineSet.has(d) && !togetherSet.has(d)) overdue.push(d);
   }
   let html = header(p.name, "Programação completa");
   if (overdue.length) html += `<section class="card"><div class="row">
@@ -944,23 +954,25 @@ function scheduleHtml() {
   let lastMonth = "";
   html += `<section class="card" style="padding:8px">`;
   for (let i = 0; i < total; i++) {
-    const d = LB.addDays(LB.startDateOf(segs), i);
+    const d = LB.addDays(start, i);
     const month = d.slice(0, 7);
     if (month !== lastMonth) {
       lastMonth = month;
       html += `<div class="month-head">${MONTHS[Number(d.slice(5, 7)) - 1]} de ${d.slice(0, 4)}</div>`;
     }
-    const mine = markSet(p.cloudId, user.uid).has(d);
-    const together = markSet(p.cloudId, "together").has(d);
-    const done = mine || together;
-    const isOverdue = d < today && !done;
-    const hasComment = commentsOf(p.cloudId, d).length > 0;
+    const mine = mineSet.has(d);
+    const together = togetherSet.has(d);
+    const isOverdue = d < today && !mine && !together;
+    const hasComment = commentDates.has(d);
     html += `<div class="sched-row ${d === today ? "today" : ""} ${isOverdue ? "overdue" : ""}" ${d === today ? 'id="sched-today"' : ""}>
-      <button class="mark-circle ${done ? "done" : ""}" style="width:38px;height:38px;font-size:17px" data-action="mark" data-id="${esc(p.cloudId)}" data-date="${d}" aria-label="Marcar ${fmtBR(d)}">${done ? "✓" : ""}</button>
-      <span class="date">${fmtBR(d).slice(0, 5)}${d === today ? " · hoje" : ""}</span>
-      <span class="ref">${esc(LB.readingFor(segs, d))}${hasComment ? " 💭" : ""}</span>
+      <button class="mark-circle ${mine ? "done" : ""}" style="width:38px;height:38px;font-size:17px" data-action="mark" data-id="${esc(p.cloudId)}" data-date="${d}" aria-label="Marcar ${fmtBR(d)} como lido">${mine ? "✓" : ""}</button>
+      <button class="sched-open" data-action="read" data-id="${esc(p.cloudId)}" data-date="${d}" aria-label="Abrir a leitura de ${fmtBR(d)}">
+        <span class="date">${fmtBR(d).slice(0, 5)}${d === today ? " · hoje" : ""}</span>
+        <span class="ref">${esc(LB.readingFor(segs, d))}${hasComment ? " 💭" : ""}</span>
+      </button>
+      ${p.shared ? `<button class="mark-circle together-done" style="width:38px;height:38px;font-size:16px;background:${together ? colorCss : "transparent"};border:2px solid ${colorCss};color:${together ? "#fff" : colorCss}" data-action="mark-together" data-id="${esc(p.cloudId)}" data-date="${d}" aria-label="${esc(LB.togetherLabel(p.sharedSymbol, true))} ${fmtBR(d)}">${together ? "✓" : esc(symbol)}</button>` : ""}
       <button class="circle small" data-action="read" data-id="${esc(p.cloudId)}" data-date="${d}" aria-label="Abrir leitura">📖</button>
-      ${jwButtonHtml(p, d, true)}
+      ${jwButtonHtml(p, d, true, segs)}
     </div>`;
   }
   html += "</section>";
@@ -1208,6 +1220,7 @@ function loginHtml() {
 function render() {
   const app = $("#app");
   if (!user) { app.innerHTML = loginHtml(); return; }
+  const keepScroll = screen === "schedule" && render._schedScrolled ? window.scrollY : null;
   const views = { home: homeHtml, calendar: calendarHtml, achievements: achievementsHtml,
     settings: settingsHtml, reading: readingHtml, schedule: scheduleHtml, quick: quickHtml };
   const navScreen = ["home", "calendar", "achievements", "settings"].includes(screen) ? screen
@@ -1216,8 +1229,12 @@ function render() {
     + `<nav class="bottom">${NAV.map(([id, ic, label]) =>
       `<button class="${navScreen === id ? "on" : ""}" data-action="nav" data-screen="${id}"><span class="ic">${ic}</span>${label}</button>`).join("")}</nav>`;
   if (screen === "schedule") {
-    const t = $("#sched-today");
-    if (t && !render._schedScrolled) { t.scrollIntoView({ block: "center" }); render._schedScrolled = true; }
+    if (keepScroll !== null) window.scrollTo(0, keepScroll);
+    else if (!render._schedScrolled) {
+      render._schedScrolled = true;
+      const go = () => { const t = $("#sched-today"); if (t) t.scrollIntoView({ block: "center" }); };
+      if (window.requestAnimationFrame) window.requestAnimationFrame(go); else go();
+    }
   } else render._schedScrolled = false;
   if (screen === "quick") {
     const q = $("#q");
