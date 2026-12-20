@@ -55,6 +55,7 @@ let openGroup = -1;
 let bible = null;             // {books:[{chapters:[[versos]]}]}
 let bibleState = "idle";      // idle|loading|ready|error
 let bibleProgress = "";
+let bibleBarPct = 4;        // largura da barra de preparação (%)
 const commentDrafts = {};
 
 function emptyState() {
@@ -544,25 +545,85 @@ async function parseEpub(buf, onProgress) {
   if (totalCh < 1100 || totalVs < 30000) throw new Error("O EPUB não parece ser a Bíblia completa.");
   return { books, totalCh, totalVs };
 }
+function bibleProgressUi(text, pct) {
+  bibleProgress = text;
+  if (Number.isFinite(pct)) bibleBarPct = Math.max(2, Math.min(100, Math.round(pct)));
+  const el = $("#bible-progress");
+  if (el) { el.textContent = bibleProgress;
+    const bar = $("#bible-bar"); if (bar) bar.style.width = bibleBarPct + "%"; }
+}
+async function downloadEpub() {
+  /* Rota do link de leitura do Drive (a mesma aprovada na Bíblia
+     Rápida): responde direto, sem login e sem aprovação por e-mail.
+     Lê em pedaços para mostrar o andamento de verdade no iPhone;
+     se vier página de aviso em vez do arquivo, tenta de novo. */
+  const base = "https://drive.usercontent.google.com/download?id=" + SHARED_EPUB_ID
+    + "&export=download&confirm=t";
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const url = attempt ? base + "&t=" + Date.now() : base;
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 180000) : null;
+    try {
+      const res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+      if (!res.ok) throw new Error("o Drive respondeu " + res.status);
+      const total = Number(res.headers.get("content-length")) || 0;
+      let buf;
+      if (res.body && res.body.getReader) {
+        const reader = res.body.getReader();
+        const chunks = []; let received = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value); received += value.byteLength;
+          const mb = (received / 1048576).toFixed(1).replace(".", ",");
+          if (total) bibleProgressUi("Baixando a Bíblia do Drive… " + mb + " de "
+            + (total / 1048576).toFixed(1).replace(".", ",") + " MB ("
+            + Math.round(received * 100 / total) + "%)", received * 100 / total * 0.7);
+          else bibleProgressUi("Baixando a Bíblia do Drive… " + mb + " MB", 20);
+        }
+        buf = new Uint8Array(received);
+        let at = 0;
+        for (const c of chunks) { buf.set(c, at); at += c.byteLength; }
+        buf = buf.buffer;
+      } else {
+        buf = await res.arrayBuffer();
+      }
+      const head = new Uint8Array(buf.slice(0, 2));
+      if (buf.byteLength < 1000000 || head[0] !== 0x50 || head[1] !== 0x4b)
+        throw new Error("o Drive não entregou o arquivo da Bíblia");
+      return buf;
+    } catch (e) {
+      lastError = e && e.name === "AbortError"
+        ? new Error("o download demorou demais") : e;
+      if (attempt === 0) bibleProgressUi("Tentando baixar a Bíblia de novo…", 6);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  throw lastError || new Error("download falhou");
+}
 async function ensureBible() {
   if (bible || bibleState === "loading") return bible;
   bibleState = "loading";
   try {
-    const cached = await idbGet("bible-v1");
+    /* Cache do navegador é só atalho: se ele falhar (Safari em modo
+       privado, por exemplo), baixa do Drive do mesmo jeito. */
+    let cached = null;
+    try { cached = await idbGet("bible-v1"); } catch (e) {}
     if (cached && cached.books) { bible = cached; bibleState = "ready"; render(); return bible; }
-    bibleProgress = "Baixando a Bíblia do Drive…";
+    bibleProgressUi("Baixando a Bíblia do Drive…", 4);
     render();
-    const url = "https://drive.usercontent.google.com/download?id=" + SHARED_EPUB_ID + "&export=download&confirm=t";
-    const res = await fetch(url);
-    if (!res.ok) throw new Error("download falhou (" + res.status + ")");
-    const buf = await res.arrayBuffer();
+    const buf = await downloadEpub();
     bible = await parseEpub(buf, (b, total, name) => {
-      bibleProgress = "Preparando " + name + " (" + b + "/" + total + ")…";
-      const el = $("#bible-progress");
-      if (el) { el.textContent = bibleProgress; const bar = $("#bible-bar"); if (bar) bar.style.width = Math.round(b / total * 100) + "%"; }
+      bibleProgressUi("Preparando " + name + " (" + b + "/" + total + ")…",
+        70 + b * 30 / total);
     });
-    await idbSet("bible-v1", bible);
+    /* Guardar é o que permite abrir offline depois; se não der para
+       guardar, a Bíblia desta abertura continua valendo. */
+    try { await idbSet("bible-v1", bible); } catch (e) {}
     bibleState = "ready";
+    bibleProgressUi("", 100);
   } catch (e) {
     bibleState = "error";
     bibleProgress = "Não consegui preparar o texto da Bíblia: " + friendlyError(e)
@@ -614,6 +675,31 @@ function programStats(p) {
   const percent = total ? Math.round(done * 100 / total) : 0;
   return { segs, total, done, overdue, percent, today };
 }
+
+function jwButtonHtml(p, date, small) {
+  const range = LB.verseRangeFor(segmentsOf(p), date);
+  if (!range) return "";
+  return `<button class="circle jw${small ? " small" : ""}" data-action="jw" data-id="${esc(p.cloudId)}" data-date="${date}" aria-label="Abrir esta leitura no JW Library" title="Abrir no JW Library"><svg width="${small ? 26 : 30}" height="${small ? 26 : 30}" viewBox="0 0 48 48" aria-hidden="true"><path fill="#fff" d="M24 15.5C20.5 12.8 15.8 12.2 11.5 13.4v19.2c4.3-1.2 9-.6 12.5 2.1z"/><path fill="#fff" d="M24 15.5c3.5-2.7 8.2-3.3 12.5-2.1v19.2c-4.3-1.2-9-.6-12.5 2.1z"/><path stroke="#5B3A8E" stroke-width="1.6" d="M24 15.5v19.2"/></svg></button>`;
+}
+function openInJwLibrary(p, date) {
+  const range = LB.verseRangeFor(segmentsOf(p), date);
+  const deep = LB.jwDeepLink(range), web = LB.jwWebLink(range);
+  if (!deep) { toast("Nada para abrir neste dia."); return; }
+  /* Tenta o aplicativo; se a página continuar visível, abre o mesmo
+     trecho no jw.org (reserva igual à do Android). */
+  let left = false;
+  const onVis = () => { if (document.hidden) left = true; };
+  document.addEventListener("visibilitychange", onVis);
+  setTimeout(() => {
+    document.removeEventListener("visibilitychange", onVis);
+    if (!left && !document.hidden) {
+      toast("Abrindo o trecho no jw.org…");
+      window.open(web, "_blank");
+    }
+  }, 1800);
+  window.location.href = deep;
+}
+
 function programCard(p) {
   const { segs, total, done, overdue, percent, today } = programStats(p);
   const color = programColor(p), colorCss = cssColor(color);
@@ -641,6 +727,7 @@ function programCard(p) {
     ${readers.length ? `<div class="readers">${esc(LB.readersLabel(readers, true))}</div>` : ""}
     <div class="symbols">
       <button class="circle" data-action="read" data-id="${esc(p.cloudId)}" data-date="${today}" aria-label="Ler hoje">📖</button>
+      ${inRange ? jwButtonHtml(p, today, false) : ""}
       <button class="circle" data-action="schedule" data-id="${esc(p.cloudId)}" aria-label="Programação">🗓️</button>
       <button class="circle ${todayComment ? "" : "faded"}" data-action="comment" data-id="${esc(p.cloudId)}" data-date="${today}" aria-label="Comentário do dia">💭</button>
       <span class="grow"></span>
@@ -665,6 +752,7 @@ function homeHtml() {
       <button class="btn sec small" data-action="new-program">＋ Novo programa</button>
       <button class="btn sec small" data-action="join">Entrar com código</button></div>`;
   }
+  html += bibleGateHtml();
   html += `<button class="fab" data-action="quick" aria-label="Bíblia Rápida">
     <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#7c3aed" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6c-1.5-1.6-3.8-2.4-7-2.4v14.4c3.2 0 5.5.8 7 2.4 1.5-1.6 3.8-2.4 7-2.4V3.6c-3.2 0-5.5.8-7 2.4z"/><path d="M12 6v14.4"/></svg></button>`;
   return html;
@@ -676,7 +764,7 @@ function bibleGateHtml() {
   return `<section class="card empty"><div class="big">📖</div>
     <p class="bold">Preparando a Bíblia neste aparelho</p>
     <p class="muted" id="bible-progress">${esc(bibleProgress || "Só na primeira vez; depois fica guardada aqui.")}</p>
-    <div class="bar"><i id="bible-bar" style="width:4%"></i></div></section>`;
+    <div class="bar"><i id="bible-bar" style="width:${bibleBarPct}%"></i></div></section>`;
 }
 function readingHtml() {
   const p = programById(readingCtx.cloudId);
@@ -692,6 +780,7 @@ function readingHtml() {
   let html = header(p.name, fmtBR(date) + (date === today ? " · hoje" : ""));
   html += `<div class="read-tools">
     <button class="circle" data-action="copy" data-id="${esc(p.cloudId)}" data-date="${date}" aria-label="Copiar leitura para ouvir, sem os números dos versículos">📋</button>
+    ${jwButtonHtml(p, date, false)}
     <span class="grow"></span>
     <button class="circle" data-action="font-minus" aria-label="Diminuir a letra">A−</button>
     <button class="circle" data-action="font-plus" aria-label="Aumentar a letra">A＋</button>
@@ -772,6 +861,7 @@ function scheduleHtml() {
       <span class="date">${fmtBR(d).slice(0, 5)}${d === today ? " · hoje" : ""}</span>
       <span class="ref">${esc(LB.readingFor(segs, d))}${hasComment ? " 💭" : ""}</span>
       <button class="circle small" data-action="read" data-id="${esc(p.cloudId)}" data-date="${d}" aria-label="Abrir leitura">📖</button>
+      ${jwButtonHtml(p, d, true)}
     </div>`;
   }
   html += "</section>";
@@ -1153,6 +1243,7 @@ document.addEventListener("click", async e => {
     else if (action === "group") { const i = Number(el.dataset.index); openGroup = openGroup === i ? -1 : i; render(); }
     else if (action === "sync") { syncbar("Sincronizando…"); await syncNow(true); }
     else if (action === "read") { readingCtx = { cloudId: id, date }; screen = "reading"; render(); window.scrollTo(0, 0); ensureBible(); }
+    else if (action === "jw") openInJwLibrary(p, date);
     else if (action === "schedule") { scheduleCtx = { cloudId: id }; screen = "schedule"; render._schedScrolled = false; render(); }
     else if (action === "comment") { readingCtx = { cloudId: id, date }; screen = "reading"; render(); ensureBible();
       setTimeout(() => { const t = $("#comment-text"); if (t) { t.scrollIntoView({ block: "center" }); t.focus(); } }, 60); }

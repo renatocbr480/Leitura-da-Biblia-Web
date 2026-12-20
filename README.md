@@ -11,7 +11,10 @@ vice-versa.
 
 - Início com os programas: fotos/iniciais de quem participa, TAGs
   (% concluído, dias lidos, faltam, em dia/atrasado, ritmo ≈min/dia),
-  leitura de hoje, marcar lido / lido juntos, 💭 comentário do dia.
+  leitura de hoje, marcar lido / lido juntos, 💭 comentário do dia e
+  botão roxo do JW Library (abre a leitura do dia no aplicativo;
+  sem ele, abre o mesmo trecho no jw.org) — também na programação
+  completa e na leitura do dia, igual ao Android.
 - Leitura do dia com o texto, 📋 copiar para ouvir (nome do programa +
   resumo + capítulos, pausa de 1s entre capítulos, sem números de
   versículo — mesmo formato do Android), A−/A＋.
@@ -31,8 +34,10 @@ vice-versa.
 
 O texto da Tradução do Novo Mundo **não** fica neste repositório. Na
 primeira vez, o site baixa o EPUB do Drive do Renato pelo link de
-leitura já aprovado na Bíblia Rápida, indexa no navegador e guarda no
-IndexedDB do aparelho. Sem login do Drive, sem pedir arquivo.
+leitura já aprovado na Bíblia Rápida, com o andamento do download na
+tela, indexa no navegador e guarda no IndexedDB do aparelho. Sem
+login do Drive, sem pedir arquivo; se o cache do navegador falhar,
+o download acontece do mesmo jeito.
 
 ## Limites do navegador no iPhone
 

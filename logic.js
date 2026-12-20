@@ -366,6 +366,32 @@ function currentStreak(marks, today) {
 }
 const normalizeText = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
+
+/* ---------- JW Library (mesmo link do Android, v2.21) ----------
+   jwlibrary:///finder?bible=BBCCCVVV&wtlocale=T (BB livro 01-66,
+   CCC capítulo, VVV versículo; intervalo início-fim). wtlocale=T é
+   português. Sem o JW Library, a reserva é o mesmo trecho no jw.org. */
+function jwCode(globalChapter, verse) {
+  const book = bookIndexOf(globalChapter) + 1;
+  const chapter = chapterOf(globalChapter);
+  return String(book).padStart(2, "0") + String(chapter).padStart(3, "0")
+    + String(Math.max(1, verse)).padStart(3, "0");
+}
+function jwBibleParam(verseRange) {
+  if (!verseRange) return null;
+  const start = jwCode(verseRange[0], verseRange[1]);
+  const end = jwCode(verseRange[2], verseRange[3]);
+  return start === end ? start : start + "-" + end;
+}
+function jwDeepLink(verseRange) {
+  const param = jwBibleParam(verseRange);
+  return param ? "jwlibrary:///finder?bible=" + param + "&wtlocale=T" : null;
+}
+function jwWebLink(verseRange) {
+  const param = jwBibleParam(verseRange);
+  return param ? "https://www.jw.org/finder?wtlocale=T&bible=" + param : null;
+}
+
 root.LB = { BOOKS, ABBR, CHAPTERS, CHARS, VERSES, TOTAL_CHAPTERS, TOTAL_CHARS, CHARS_PER_MINUTE,
   parseDate, fmtDate, addDays, diffDays, todayLocal,
   globalChapter, bookIndexOf, chapterOf, bookOf, chapterName,
@@ -375,6 +401,7 @@ root.LB = { BOOKS, ABBR, CHAPTERS, CHARS, VERSES, TOTAL_CHAPTERS, TOTAL_CHARS, C
   paceMinutes, programTags, listeningText, listeningSummary,
   normalizeInviteCode, isPlausibleInviteCode, newInviteCode, formatInviteCode,
   SHARED_SYMBOLS, normalizeSharedSymbol, togetherLabel, joinNames, readersLabel,
-  localIdFor, stripSeededCompletedReadings, currentStreak, normalizeText };
+  localIdFor, stripSeededCompletedReadings, currentStreak, normalizeText,
+  jwCode, jwBibleParam, jwDeepLink, jwWebLink };
 if (typeof module !== "undefined" && module.exports) module.exports = root.LB;
 })(typeof window !== "undefined" ? window : globalThis);

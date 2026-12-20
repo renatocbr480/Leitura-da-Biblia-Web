@@ -1,7 +1,7 @@
 "use strict";
 /* Shell offline: a página abre sem internet (dados em cache no
    navegador + Bíblia indexada). Sincronização precisa de internet. */
-const CACHE = "leitura-biblia-web-v1";
+const CACHE = "leitura-biblia-web-v2";
 const SHELL = ["./", "./index.html", "./app.js", "./logic.js",
   "./manifest.webmanifest", "./icon.svg"];
 self.addEventListener("install", e => {
@@ -28,14 +28,13 @@ self.addEventListener("fetch", e => {
       .catch(() => caches.match("./index.html")));
     return;
   }
-  e.respondWith(caches.match(e.request).then(cached => {
-    const network = fetch(e.request).then(res => {
-      if (res.ok) {
-        const copy = res.clone();
-        caches.open(CACHE).then(c => c.put(e.request, copy));
-      }
-      return res;
-    }).catch(() => cached);
-    return cached || network;
-  }));
+  /* Shell da rede primeiro: quem já abriu pega a versão corrigida na
+     hora; o cache só entra sem internet. */
+  e.respondWith(fetch(e.request).then(res => {
+    if (res.ok) {
+      const copy = res.clone();
+      caches.open(CACHE).then(c => c.put(e.request, copy));
+    }
+    return res;
+  }).catch(() => caches.match(e.request)));
 });
