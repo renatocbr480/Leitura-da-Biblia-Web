@@ -166,6 +166,8 @@ async function syncNow(manual) {
       .where("memberUids", "array-contains", user.uid).get();
     const remote = [];
     snap.forEach(doc => remote.push(Object.assign({ cloudId: doc.id }, doc.data())));
+    const remoteIds = new Set(remote.map(p => p.cloudId));
+    state.pendingLeave = state.pendingLeave.filter(id => remoteIds.has(id));
     const hidden = new Set(state.pendingLeave);
     const visible = remote.filter(p => !hidden.has(p.cloudId));
     /* dono conclui saída de quem pediu (__leave__), como no Android */
@@ -272,34 +274,82 @@ function queueOp(op) {
   state.pending.push(op);
   saveState();
 }
+let flushing = false, flushAgain = false;
 async function flushPending() {
+  if (flushing) { flushAgain = true; return; }
   if (!state.pending.length) return;
-  const ops = state.pending.slice();
-  for (const op of ops) {
-    await applyOp(op);
-    state.pending = state.pending.filter(o => o.id !== op.id);
-    saveState();
+  flushing = true;
+  try {
+    /* Lotes de até 400: "marcar todos" 100 dias = 100 escritas em
+       1 lote, não a fila inteira reenviada a cada dia. Se um lote
+       for recusado, cai para um a um só para isolar a operação
+       ruim — ela é descartada e o resto da fila anda. */
+    const ops = LB.orderOps(state.pending);
+    for (const chunk of LB.chunkOps(ops, 400)) {
+      try {
+        const batch = db.batch();
+        for (const op of chunk) applyOpToBatch(batch, op);
+        await batch.commit();
+        dropOps(chunk);
+      } catch (e) {
+        if (LB.isTransientSyncError(e) || isQuota(e)) throw e;
+        for (const op of chunk) {
+          try { await applyOp(op); dropOps([op]); }
+          catch (e2) {
+            if (LB.isPermanentSyncError(e2)) { dropOps([op]); onOpDropped(op); }
+            else throw e2;
+          }
+        }
+      }
+    }
+  } finally {
+    flushing = false;
+    if (flushAgain) { flushAgain = false; flushPending().catch(() => {}); }
   }
 }
-async function applyOp(op) {
+function dropOps(ops) {
+  const ids = new Set(ops.map(o => o.id));
+  state.pending = state.pending.filter(o => !ids.has(o.id));
+  saveState();
+}
+function onOpDropped(op) {
+  /* operação que a nuvem nunca vai aceitar (programa excluído,
+     edição de quem não é dono): sai da fila sem travar o resto */
+  if (op.kind === "leave")
+    state.pendingLeave = state.pendingLeave.filter(id => id !== op.cloudId);
+  saveState();
+}
+function opTarget(op) {
   const now = Date.now();
-  if (op.kind === "mark") {
-    await db.collection("leituraBibliaPrograms").doc(op.cloudId)
-      .collection("marks").doc(op.date + "_" + op.markUid)
-      .set({ date: op.date, uid: op.markUid, read: op.read, updatedAt: now, updatedBy: user.uid }, { merge: true });
-  } else if (op.kind === "comment") {
-    await db.collection("leituraBibliaPrograms").doc(op.cloudId)
-      .collection("comments").doc(op.date + "_" + user.uid)
-      .set({ date: op.date, authorUid: user.uid, authorName: user.name || "",
-        reference: op.reference || "", text: op.text || "", deleted: !!op.deleted,
-        updatedAt: now, updatedBy: user.uid }, { merge: true });
-  } else if (op.kind === "program") {
-    await db.collection("leituraBibliaPrograms").doc(op.cloudId)
-      .set(Object.assign({}, op.fields, { updatedAt: now, updatedBy: user.uid }), { merge: true });
-  } else if (op.kind === "user") {
-    await db.collection("leituraBibliaUsers").doc(user.uid)
-      .set(Object.assign({}, op.fields, { updatedAt: now, updatedBy: user.uid }), { merge: true });
-  }
+  if (op.kind === "mark") return [db.collection("leituraBibliaPrograms").doc(op.cloudId)
+    .collection("marks").doc(op.date + "_" + op.markUid),
+    { date: op.date, uid: op.markUid, read: op.read, updatedAt: now, updatedBy: user.uid }];
+  if (op.kind === "comment") return [db.collection("leituraBibliaPrograms").doc(op.cloudId)
+    .collection("comments").doc(op.date + "_" + user.uid),
+    { date: op.date, authorUid: user.uid, authorName: user.name || "",
+      reference: op.reference || "", text: op.text || "", deleted: !!op.deleted,
+      updatedAt: now, updatedBy: user.uid }];
+  if (op.kind === "program") return [db.collection("leituraBibliaPrograms").doc(op.cloudId),
+    Object.assign({}, op.fields, { updatedAt: now, updatedBy: user.uid })];
+  if (op.kind === "leave") return [db.collection("leituraBibliaPrograms").doc(op.cloudId),
+    { ["memberNames." + user.uid]: "__leave__", updatedAt: now, updatedBy: user.uid }];
+  return [db.collection("leituraBibliaUsers").doc(user.uid),
+    Object.assign({}, op.fields, { updatedAt: now, updatedBy: user.uid })];
+}
+function applyOpToBatch(batch, op) {
+  const [ref, fields] = opTarget(op);
+  if (op.kind === "leave") batch.update(ref, fields);
+  else batch.set(ref, fields, { merge: true });
+}
+async function applyOp(op) {
+  const [ref, fields] = opTarget(op);
+  if (op.kind === "leave") await ref.update(fields);
+  else await ref.set(fields, { merge: true });
+}
+async function writeOps(ops) {
+  for (const op of ops) queueOp(op);
+  try { await flushPending(); }
+  catch (e) { if (isQuota(e)) syncNow(false); }
 }
 async function writeOp(op) {
   queueOp(op);
@@ -421,14 +471,21 @@ async function deleteProgram(p) {
      dele e "together", comentários dele, convite) e o programa */
   for (const sub of ["marks", "comments"]) {
     const snap = await db.collection("leituraBibliaPrograms").doc(p.cloudId).collection(sub).get();
-    const batch = db.batch(); let n = 0;
+    const refs = [];
     snap.forEach(doc => {
       const d = doc.data();
       const mine = sub === "marks" ? (d.uid === user.uid || d.uid === "together") : d.authorUid === user.uid;
-      if (mine) { batch.delete(doc.ref); n++; }
+      if (mine) refs.push(doc.ref);
     });
-    if (n) await batch.commit();
+    /* lotes de 400: programa de 2 anos tem centenas de marcações e
+       um lote só acima de 500 falhava inteiro */
+    for (const chunk of LB.chunkOps(refs, 400)) {
+      const batch = db.batch();
+      chunk.forEach(ref => batch.delete(ref));
+      await batch.commit();
+    }
   }
+  state.pending = state.pending.filter(o => o.cloudId !== p.cloudId);
   if (p.inviteCode) {
     try { await db.collection("leituraBibliaInvites").doc(p.inviteCode).delete(); } catch (e) {}
   }
@@ -438,13 +495,14 @@ async function deleteProgram(p) {
   saveState(); render();
 }
 async function leaveProgram(p) {
-  state.pendingLeave.push(p.cloudId);
+  if (!state.pendingLeave.includes(p.cloudId)) state.pendingLeave.push(p.cloudId);
   state.programs = state.programs.filter(x => x.cloudId !== p.cloudId);
   saveState(); render();
-  try {
-    await db.collection("leituraBibliaPrograms").doc(p.cloudId).update({
-      ["memberNames." + user.uid]: "__leave__", updatedAt: Date.now(), updatedBy: user.uid });
-  } catch (e) { toast("Saída registrada aqui; confirma quando houver internet."); }
+  /* na fila: sem internet a saída não se perde, sobe na próxima
+     sincronização e o dono conclui a remoção */
+  queueOp({ id: "leave:" + p.cloudId, kind: "leave", cloudId: p.cloudId });
+  try { await flushPending(); }
+  catch (e) { toast("Saída registrada aqui; confirma quando houver internet."); }
 }
 
 /* ---------- texto da Bíblia (EPUB do Drive, indexado no navegador) ---------- */
@@ -814,7 +872,7 @@ function programCard(p) {
   return `<section class="card">
     <div class="prog-head">
       <span class="prog-name grow">${esc(p.name)}</span>${avatarsHtml(p)}
-      <button class="circle small" data-action="rename" data-id="${esc(p.cloudId)}" aria-label="Renomear">✎</button>
+      ${p.ownerUid === user.uid ? `<button class="circle small" data-action="rename" data-id="${esc(p.cloudId)}" aria-label="Renomear">✎</button>` : ""}
     </div>
     <div class="sub">${esc(scope)}${p.shared ? " · " + esc(LB.normalizeSharedSymbol(p.sharedSymbol)) : ""}</div>
     <div class="progress"><i style="width:${percent}%;background:${colorCss}"></i></div>
@@ -1136,11 +1194,11 @@ function settingsHtml() {
       <label class="flabel">Traço no calendário</label><div class="row">
         ${STROKES.map((s, i) => `<button class="stroke-opt ${i === stroke ? "sel" : ""}" data-action="stroke" data-id="${esc(p.cloudId)}" data-stroke="${i}" aria-label="${s}">${["⠿", "━", "〰", "⬤"][i]}</button>`).join("")}
       </div>
-      ${p.shared ? `<label class="flabel">Símbolo do compartilhado</label><div class="row">
+      ${p.shared && owner ? `<label class="flabel">Símbolo do compartilhado</label><div class="row">
         ${LB.SHARED_SYMBOLS.map(s => `<button class="circle ${LB.normalizeSharedSymbol(p.sharedSymbol) === s ? "on" : ""}" style="${LB.normalizeSharedSymbol(p.sharedSymbol) === s ? "background:" + cssColor(color) : ""}" data-action="symbol" data-id="${esc(p.cloudId)}" data-symbol="${s}">${s}</button>`).join("")}
       </div>` : ""}
       <div class="row" style="flex-wrap:wrap;margin-top:16px">
-        <button class="btn sec small" data-action="config" data-id="${esc(p.cloudId)}">⚙️ Configurar</button>
+        ${owner ? `<button class="btn sec small" data-action="config" data-id="${esc(p.cloudId)}">⚙️ Configurar</button>` : ""}
         ${p.shared && owner ? `<button class="btn sec small" data-action="invite" data-id="${esc(p.cloudId)}">Gerar código de convite</button>` : ""}
         ${owner ? `<button class="btn danger small" data-action="delete-program" data-id="${esc(p.cloudId)}">Excluir programa</button>`
                 : `<button class="btn danger small" data-action="leave-program" data-id="${esc(p.cloudId)}">Sair deste programa</button>`}
@@ -1266,16 +1324,24 @@ function render() {
     commentDrafts[key] = { text: ct.value, reference: ($("#comment-ref") || {}).value || "" };
   });
 }
+function quickStep() {
+  navStack.push(snapshotNav());
+  try { history.pushState({ lb: navStack.length }, ""); } catch (e) {}
+  render();
+}
 function pickQuickBook(book) {
+  quickStep();
   quick.book = book; quick.chapter = 0; quick.verse = 0; quick.verseEnd = 0; quick.query = "";
   if (LB.CHAPTERS[book] === 1) { quick.chapter = 1; quick.stage = "verse"; }
   else quick.stage = "chapter";
   render();
 }
 function pickQuickChapter(chapter) {
+  quickStep();
   quick.chapter = chapter; quick.verse = 0; quick.query = ""; quick.stage = "verse"; render();
 }
 function pickQuickVerse(verse) {
+  quickStep();
   quick.verse = verse; quick.verseEnd = verse; quick.query = ""; quick.stage = "read"; render();
 }
 
@@ -1285,9 +1351,20 @@ function showDialog(html) {
   if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "dlg"; document.body.appendChild(dlg); }
   dlg.innerHTML = html;
   dlg.showModal();
+  try { history.pushState({ lbDialog: true }, ""); } catch (e) {}
   return dlg;
 }
-const closeDialog = () => { const d = $("#dlg"); if (d && d.open) d.close(); };
+const closeDialog = () => {
+  const d = $("#dlg");
+  if (d && d.open) {
+    d.close();
+    /* consome o passo do diálogo sem disparar a volta de tela */
+    if (history.state && history.state.lbDialog) {
+      navStack.push(snapshotNav());
+      history.back();
+    }
+  }
+};
 function programFormHtml(p) {
   const creating = !p;
   const segs = p ? segmentsOf(p) : null;
@@ -1346,6 +1423,43 @@ function readProgramForm() {
     shared: $("#pf-shared").checked };
 }
 
+/* ---------- voltar do navegador em camadas ----------
+   Cada tela empilha um passo no histórico: voltar fecha o diálogo,
+   depois volta da leitura/programação/Bíblia Rápida para a tela de
+   onde veio, e só sai do site a partir da inicial. */
+let navStack = [];
+function snapshotNav() {
+  return { screen, readingCtx, scheduleCtx, calDay,
+    quick: Object.assign({}, quick), scrollY: window.scrollY };
+}
+function go(next) {
+  if (next === screen && next !== "reading" && next !== "schedule") { render(); return; }
+  navStack.push(snapshotNav());
+  if (navStack.length > 40) navStack.shift();
+  try { history.pushState({ lb: navStack.length }, ""); } catch (e) {}
+  screen = next;
+  render();
+}
+function goHome() {
+  navStack = [];
+  screen = "home";
+  try { history.replaceState({ lb: 0 }, ""); } catch (e) {}
+  render();
+}
+window.addEventListener("popstate", () => {
+  const dlg = $("#dlg");
+  if (dlg && dlg.open) { dlg.close(); return; }
+  const prev = navStack.pop();
+  if (!prev) { screen = "home"; render(); return; }
+  screen = prev.screen; readingCtx = prev.readingCtx;
+  scheduleCtx = prev.scheduleCtx; calDay = prev.calDay; quick = prev.quick;
+  render();
+  if (screen === "schedule") {
+    render._schedScrolled = true;
+    window.scrollTo(0, prev.scrollY || 0);
+  } else window.scrollTo(0, prev.scrollY || 0);
+});
+
 /* ---------- eventos ---------- */
 document.addEventListener("click", async e => {
   const el = e.target.closest("[data-action]");
@@ -1355,13 +1469,13 @@ document.addEventListener("click", async e => {
   try {
     if (action === "signin") await signIn();
     else if (action === "signout") { await auth.signOut(); }
-    else if (action === "nav") { screen = el.dataset.screen; if (screen !== "settings") openGroup = -1; render(); window.scrollTo(0, 0); }
+    else if (action === "nav") { if (el.dataset.screen !== "settings") openGroup = -1; go(el.dataset.screen); window.scrollTo(0, 0); }
     else if (action === "group") { const i = Number(el.dataset.index); openGroup = openGroup === i ? -1 : i; render(); }
     else if (action === "sync") { syncbar("Sincronizando…"); await syncNow(true); }
-    else if (action === "read") { readingCtx = { cloudId: id, date }; screen = "reading"; render(); window.scrollTo(0, 0); ensureBible(); }
+    else if (action === "read") { readingCtx = { cloudId: id, date }; go("reading"); window.scrollTo(0, 0); ensureBible(); }
     else if (action === "jw") openInJwLibrary(p, date);
-    else if (action === "schedule") { scheduleCtx = { cloudId: id }; screen = "schedule"; render._schedScrolled = false; render(); }
-    else if (action === "comment") { readingCtx = { cloudId: id, date }; screen = "reading"; render(); ensureBible();
+    else if (action === "schedule") { scheduleCtx = { cloudId: id }; render._schedScrolled = false; go("schedule"); }
+    else if (action === "comment") { readingCtx = { cloudId: id, date }; go("reading"); ensureBible();
       setTimeout(() => { const t = $("#comment-text"); if (t) { t.scrollIntoView({ block: "center" }); t.focus(); } }, 60); }
     else if (action === "mark") toggleMark(p, date, false);
     else if (action === "mark-together") toggleMark(p, date, true);
@@ -1377,8 +1491,8 @@ document.addEventListener("click", async e => {
         overdue.forEach(d => set.add(d));
         marksOf(p.cloudId)[user.uid] = Array.from(set).sort();
         saveState(); render();
-        for (const d of overdue) writeOp({ id: "mark:" + p.cloudId + ":" + d + ":" + user.uid,
-          kind: "mark", cloudId: p.cloudId, date: d, markUid: user.uid, read: true });
+        writeOps(overdue.map(d => ({ id: "mark:" + p.cloudId + ":" + d + ":" + user.uid,
+          kind: "mark", cloudId: p.cloudId, date: d, markUid: user.uid, read: true })));
       }
     }
     else if (action === "copy") {
@@ -1417,16 +1531,16 @@ document.addEventListener("click", async e => {
         .map(u => memberName(p, u));
       toast("No programa: " + LB.joinNames(names));
     }
-    else if (action === "rename") {
+    else if (action === "rename" && p.ownerUid === user.uid) {
       const name = prompt("Nome do programa", p.name);
       if (name && name.trim()) { p.name = name.trim().slice(0, 40); pushProgram(p); render(); }
     }
     else if (action === "new-program") { showDialog(programFormHtml(null)); wireProgramForm(null); }
-    else if (action === "config") { showDialog(programFormHtml(p)); wireProgramForm(p); }
+    else if (action === "config" && p.ownerUid === user.uid) { showDialog(programFormHtml(p)); wireProgramForm(p); }
     else if (action === "program-create") {
       const form = readProgramForm();
       if (!form.name) { toast("Escreva um nome para o programa."); return; }
-      closeDialog(); await createProgram(form); screen = "home"; render();
+      closeDialog(); await createProgram(form); goHome();
     }
     else if (action === "program-save") {
       const form = readProgramForm();
@@ -1444,8 +1558,8 @@ document.addEventListener("click", async e => {
           const kept = (marksOf(p.cloudId)[kind] || []).filter(d => d < today);
           const removed = (marksOf(p.cloudId)[kind] || []).filter(d => d >= today);
           marksOf(p.cloudId)[kind] = kept;
-          for (const d of removed) writeOp({ id: "mark:" + p.cloudId + ":" + d + ":" + kind,
-            kind: "mark", cloudId: p.cloudId, date: d, markUid: kind, read: false });
+          writeOps(removed.map(d => ({ id: "mark:" + p.cloudId + ":" + d + ":" + kind,
+            kind: "mark", cloudId: p.cloudId, date: d, markUid: kind, read: false })));
         }
       }
       closeDialog(); pushProgram(p); render();
@@ -1459,7 +1573,7 @@ document.addEventListener("click", async e => {
       else state.settings[localId].stroke = Number(el.dataset.stroke);
       saveState(); render(); pushUserDoc();
     }
-    else if (action === "symbol") {
+    else if (action === "symbol" && p.ownerUid === user.uid) {
       p.sharedSymbol = el.dataset.symbol; pushProgram(p); render();
     }
     else if (action === "invite") {
@@ -1485,7 +1599,7 @@ document.addEventListener("click", async e => {
     }
     else if (action === "join-confirm") {
       const name = await joinWithCode($("#join-code").value);
-      closeDialog(); screen = "home"; render();
+      closeDialog(); goHome();
       toast("Você entrou em “" + name + "” 🎉");
     }
     else if (action === "delete-program") {
@@ -1510,7 +1624,7 @@ document.addEventListener("click", async e => {
       list.splice(Number(el.dataset.index), 1);
       saveCompletedReadings(list);
     }
-    else if (action === "quick") { screen = "quick"; quick = { stage: "book", book: -1, chapter: 0, verse: 0, verseEnd: 0, query: "" }; render(); ensureBible(); }
+    else if (action === "quick") { quick = { stage: "book", book: -1, chapter: 0, verse: 0, verseEnd: 0, query: "" }; go("quick"); ensureBible(); }
     else if (action === "quick-book") pickQuickBook(Number(el.dataset.book));
     else if (action === "quick-chapter") pickQuickChapter(Number(el.dataset.chapter));
     else if (action === "quick-verse") pickQuickVerse(Number(el.dataset.verse));
@@ -1559,12 +1673,12 @@ if (auth) {
     if (u) {
       const changedAccount = !user || user.uid !== u.uid;
       user = { uid: u.uid, name: u.displayName || "", email: u.email || "", photo: u.photoURL || "" };
-      if (changedAccount) { state = loadState(u.uid); screen = "home"; }
+      if (changedAccount) { state = loadState(u.uid); screen = "home"; navStack = []; }
       render();
       syncNow(false);
       ensureBible();
     } else {
-      user = null; state = emptyState(); screen = "home";
+      user = null; state = emptyState(); screen = "home"; navStack = [];
       render();
     }
   });

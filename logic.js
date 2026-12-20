@@ -392,7 +392,37 @@ function jwWebLink(verseRange) {
   return param ? "https://www.jw.org/finder?wtlocale=T&bible=" + param : null;
 }
 
+/* ---------- fila de sincronização ----------
+   Lotes de até 400 escritas (limite do Firestore é 500 por lote).
+   Pais antes dos filhos: programa/usuário sobem antes de marcações
+   e comentários, senão a regra que consulta o programa recusa.
+   Erro permanente (sem permissão, documento sumiu, argumento
+   inválido) descarta só aquela operação; cota/internet guardam a
+   fila inteira para tentar de novo depois. */
+function chunkOps(ops, size) {
+  const out = [];
+  for (let i = 0; i < ops.length; i += size) out.push(ops.slice(i, i + size));
+  return out;
+}
+const OP_ORDER = { program: 0, user: 1, leave: 2, mark: 3, comment: 4 };
+function orderOps(ops) {
+  return ops.slice().sort((a, b) =>
+    (OP_ORDER[a.kind] ?? 9) - (OP_ORDER[b.kind] ?? 9));
+}
+function isPermanentSyncError(e) {
+  const code = String((e && e.code) || "");
+  return code.includes("permission-denied") || code.includes("not-found")
+    || code.includes("invalid-argument") || code.includes("already-exists");
+}
+function isTransientSyncError(e) {
+  const code = String((e && e.code) || "");
+  return code.includes("resource-exhausted") || code.includes("unavailable")
+    || code.includes("deadline-exceeded") || code.includes("aborted")
+    || code.includes("network") || code.includes("internal");
+}
+
 root.LB = { BOOKS, ABBR, CHAPTERS, CHARS, VERSES, TOTAL_CHAPTERS, TOTAL_CHARS, CHARS_PER_MINUTE,
+  chunkOps, orderOps, isPermanentSyncError, isTransientSyncError,
   parseDate, fmtDate, addDays, diffDays, todayLocal,
   globalChapter, bookIndexOf, chapterOf, bookOf, chapterName,
   parseSegments, serializeSegments, initialFrom, calibratedCharsPerDay,
