@@ -3,8 +3,8 @@
    Mesma conta Google, mesmo Firebase/Firestore e mesmas regras do
    aplicativo Android: programas, marcações, comentários e registro
    sincronizam entre os aparelhos. O texto da Bíblia NÃO fica neste
-   site: na primeira vez ele baixa o EPUB do Drive do Renato (link de
-   leitura, o mesmo da Bíblia Rápida), indexa e guarda no navegador
+   site: na primeira vez ele baixa o EPUB do Drive do Renato pela API do Drive
+   com o token da conta logada (mesma rota da Bíblia Rápida), indexa e guarda no navegador
    (IndexedDB). Sem widget/lembrete/notificação do amigo: o navegador
    do iPhone não oferece isso para site. */
 const LB = window.LB;
@@ -18,6 +18,10 @@ const firebaseConfig = {
       measurementId: "G-QGWTPPQ2Q6"
     };
 const SHARED_EPUB_ID = "17wP6GIlBRCMBLheHgKmwN17-cNbNZYtu";
+/* Mesma rota comprovada da Bíblia Rápida: API do Drive com o token
+   da conta Google logada (o fetch direto do link falha por CORS). */
+const GOOGLE_OAUTH_CLIENT_ID = "833694130926-org4agvtgpdrnkarah9o37dt46bkalpb.apps.googleusercontent.com";
+const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 const PALETTE = [0xFF2563EB, 0xFF7C3AED, 0xFF059669, 0xFFF59E0B, 0xFFDB2777, 0xFF0891B2, 0xFFEA580C, 0xFF4F46E5];
 const PALETTE_NAMES = ["Azul", "Roxo", "Verde", "Dourado", "Rosa", "Turquesa", "Laranja", "Índigo"];
 const STROKES = ["Pontilhado", "Linha completa", "Onda", "Preenchido"];
@@ -121,8 +125,11 @@ if (auth) auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(() => 
 async function signIn() {
   if (!auth) { toast("Sem internet para entrar agora."); return; }
   const provider = new firebase.auth.GoogleAuthProvider();
+  provider.addScope(DRIVE_SCOPE);
   try {
-    await auth.signInWithPopup(provider);
+    const res = await auth.signInWithPopup(provider);
+    if (res.credential && res.credential.accessToken)
+      setDriveToken(res.credential.accessToken, 3600, res.user && res.user.email);
   } catch (e) {
     /* Safari/iPhone às vezes bloqueia a janelinha: vai por redirecionamento. */
     if (e && (e.code === "auth/popup-blocked" || e.code === "auth/popup-closed-by-user"
@@ -552,20 +559,112 @@ function bibleProgressUi(text, pct) {
   if (el) { el.textContent = bibleProgress;
     const bar = $("#bible-bar"); if (bar) bar.style.width = bibleBarPct + "%"; }
 }
+
+/* ---------- token do Drive (renovação silenciosa, padrão Bíblia Rápida) ---------- */
+let driveAccessToken = "", driveTokenExp = 0, driveTokenEmail = "";
+let gisTokenClient = null, gisLoadPromise = null, driveTokenPromise = null;
+let driveLastFailAt = 0;
+function setDriveToken(tok, expiresInSec, email) {
+  if (!tok) return;
+  driveAccessToken = tok;
+  driveTokenEmail = (email || (user && user.email) || "").toLowerCase();
+  const secs = Math.min(55 * 60, Math.max(60, (Number(expiresInSec) || 3600) - 300));
+  driveTokenExp = Date.now() + secs * 1000;
+  driveLastFailAt = 0;
+  try { localStorage.setItem("lb-web-drive-token", JSON.stringify(
+    { t: tok, exp: driveTokenExp, email: driveTokenEmail })); } catch (e) {}
+}
+function storedDriveToken() {
+  if (driveAccessToken && Date.now() < driveTokenExp
+      && driveTokenEmail === ((user && user.email) || "").toLowerCase())
+    return driveAccessToken;
+  try {
+    const s = JSON.parse(localStorage.getItem("lb-web-drive-token") || "null");
+    if (s && s.t && Date.now() < s.exp
+        && s.email === ((user && user.email) || "").toLowerCase()) {
+      driveAccessToken = s.t; driveTokenExp = s.exp; driveTokenEmail = s.email;
+      return s.t;
+    }
+  } catch (e) {}
+  return "";
+}
+function loadGis() {
+  if (window.google && google.accounts && google.accounts.oauth2) return Promise.resolve(true);
+  if (gisLoadPromise) return gisLoadPromise;
+  gisLoadPromise = new Promise(resolve => {
+    const t = setTimeout(() => { gisLoadPromise = null; resolve(false); }, 8000);
+    const sc = document.createElement("script");
+    sc.src = "https://accounts.google.com/gsi/client"; sc.async = true; sc.defer = true;
+    sc.onload = () => { clearTimeout(t);
+      resolve(!!(window.google && google.accounts && google.accounts.oauth2)); };
+    sc.onerror = () => { clearTimeout(t); gisLoadPromise = null; resolve(false); };
+    document.head.appendChild(sc);
+  });
+  return gisLoadPromise;
+}
+async function requestDriveToken(interactive) {
+  const existing = storedDriveToken();
+  if (existing) return existing;
+  if (driveTokenPromise) return driveTokenPromise;
+  if (!interactive && Date.now() - driveLastFailAt < 10 * 60 * 1000) return "";
+  const email = ((user && user.email) || "").toLowerCase();
+  if (!email) return "";
+  driveTokenPromise = (async () => {
+    try {
+      if (!(await loadGis())) throw new Error("gis indisponível");
+      const resp = await new Promise(resolve => {
+        let settled = false;
+        const finish = v => { if (!settled) { settled = true; resolve(v); } };
+        const timer = setTimeout(() => finish(null), interactive ? 120000 : 10000);
+        try {
+          if (!gisTokenClient) gisTokenClient = google.accounts.oauth2.initTokenClient({
+            client_id: GOOGLE_OAUTH_CLIENT_ID, scope: DRIVE_SCOPE,
+            callback: () => {}, error_callback: () => {} });
+          gisTokenClient.callback = r => { clearTimeout(timer);
+            finish(r && r.access_token && !r.error ? r : null); };
+          gisTokenClient.error_callback = () => { clearTimeout(timer); finish(null); };
+          gisTokenClient.requestAccessToken({ prompt: "", login_hint: email });
+        } catch (e) { clearTimeout(timer); finish(null); }
+      });
+      if (!resp) throw new Error("sem autorização do Drive");
+      if (!user || (user.email || "").toLowerCase() !== email) return "";
+      if (resp.scope && !resp.scope.split(/\s+/).includes(DRIVE_SCOPE))
+        throw new Error("token sem o escopo do Drive");
+      const aboutRes = await fetch(
+        "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)",
+        { headers: { Authorization: "Bearer " + resp.access_token } });
+      if (!aboutRes.ok) throw new Error("não consegui conferir o dono do token");
+      const about = await aboutRes.json();
+      if (((about.user && about.user.emailAddress) || "").toLowerCase() !== email)
+        throw new Error("token é de outra conta");
+      setDriveToken(resp.access_token, resp.expires_in, email);
+      return resp.access_token;
+    } catch (e) {
+      driveLastFailAt = Date.now();
+      return "";
+    } finally { driveTokenPromise = null; }
+  })();
+  return driveTokenPromise;
+}
 async function downloadEpub() {
-  /* Rota do link de leitura do Drive (a mesma aprovada na Bíblia
-     Rápida): responde direto, sem login e sem aprovação por e-mail.
-     Lê em pedaços para mostrar o andamento de verdade no iPhone;
-     se vier página de aviso em vez do arquivo, tenta de novo. */
-  const base = "https://drive.usercontent.google.com/download?id=" + SHARED_EPUB_ID
-    + "&export=download&confirm=t";
+  /* API do Drive com token (files.get alt=media), igual à Bíblia
+     Rápida. O arquivo é acessível por link, então qualquer conta
+     logada baixa sem aprovação por e-mail. Lê em pedaços para
+     mostrar o andamento de verdade. */
+  const url = "https://www.googleapis.com/drive/v3/files/" + SHARED_EPUB_ID
+    + "?alt=media&supportsAllDrives=true";
   let lastError = null;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const url = attempt ? base + "&t=" + Date.now() : base;
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), 180000) : null;
     try {
-      const res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+      const token = await requestDriveToken(attempt > 0);
+      if (!token) throw new Error("preciso da permissão de leitura do Drive — toque em Tentar de novo e autorize");
+      const res = await fetch(url, Object.assign(
+        { headers: { Authorization: "Bearer " + token } },
+        ctrl ? { signal: ctrl.signal } : {}));
+      if (res.status === 401) { driveAccessToken = ""; driveTokenExp = 0;
+        try { localStorage.removeItem("lb-web-drive-token"); } catch (e) {} }
       if (!res.ok) throw new Error("o Drive respondeu " + res.status);
       const total = Number(res.headers.get("content-length")) || 0;
       let buf;
@@ -1435,7 +1534,10 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("online", () => { if (user) syncNow(false); });
 setInterval(() => { if (user && !document.hidden) syncNow(false); }, 5 * 60000);
 if (auth) {
-  auth.getRedirectResult().catch(e => toast("Não consegui entrar: " + friendlyError(e)));
+  auth.getRedirectResult().then(res => {
+    if (res && res.credential && res.credential.accessToken)
+      setDriveToken(res.credential.accessToken, 3600, res.user && res.user.email);
+  }).catch(e => toast("Não consegui entrar: " + friendlyError(e)));
   auth.onAuthStateChanged(u => {
     if (u) {
       const changedAccount = !user || user.uid !== u.uid;
