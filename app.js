@@ -64,17 +64,47 @@ const commentDrafts = {};
 
 function emptyState() {
   return { programs: [], marks: {}, comments: {}, userDoc: null,
-    watermarks: {}, pending: [], pendingLeave: [], lastSync: 0, settings: {}, fontSize: 18 };
+    watermarks: {}, pending: [], pendingLeave: [], lastSync: 0, settings: {}, fontSize: 18,
+    opSeq: 0 };
 }
 function stateKey(uid) { return "lb-web-state-" + uid; }
 function loadState(uid) {
-  try { return Object.assign(emptyState(), JSON.parse(localStorage.getItem(stateKey(uid)) || "null") || {}); }
-  catch (e) { return emptyState(); }
+  let loaded;
+  try { loaded = Object.assign(emptyState(), JSON.parse(localStorage.getItem(stateKey(uid)) || "null") || {}); }
+  catch (e) { loaded = emptyState(); }
+  /* Fila antiga sem versão: numera agora para a versão de cada
+     operação ser única nesta conta (ver queueOp/dropOps). */
+  if (!Array.isArray(loaded.pending)) loaded.pending = [];
+  let seq = Number(loaded.opSeq) || 0;
+  for (const op of loaded.pending) {
+    if (!Number.isFinite(op.v)) op.v = ++seq;
+    else if (op.v > seq) seq = op.v;
+  }
+  loaded.opSeq = seq;
+  return loaded;
+}
+/* Trava de geração por conta: cada troca de conta (entrar, sair ou
+   trocar de uid) aumenta authGen. Sincronização e envio da fila
+   capturam um contexto {uid, gen, user, state} ao começar e só
+   aplicam resultado/enviam enquanto ele continuar sendo o atual;
+   se a conta trocou no meio, o trabalho velho para sem tocar no
+   estado nem na fila da conta nova. */
+let authGen = 0;
+function currentCtx() {
+  return user && state ? { uid: user.uid, gen: authGen, user: Object.assign({}, user), state } : null;
+}
+function isCurrentCtx(ctx) {
+  return !!ctx && !!user && user.uid === ctx.uid && authGen === ctx.gen && state === ctx.state;
+}
+function saveStateFor(ctx) {
+  if (!ctx || !ctx.state) return;
+  try { localStorage.setItem(stateKey(ctx.uid), JSON.stringify(ctx.state)); } catch (e) {}
 }
 function saveState() {
-  if (!user || !state) return;
-  try { localStorage.setItem(stateKey(user.uid), JSON.stringify(state)); } catch (e) {}
+  const ctx = currentCtx();
+  if (ctx) saveStateFor(ctx);
 }
+const snap = o => o == null ? o : JSON.parse(JSON.stringify(o));
 const programById = cloudId => state.programs.find(p => p.cloudId === cloudId) || null;
 function segmentsOf(p) {
   return LB.parseSegments(p.segments) || LB.initialFrom(p.startDate || LB.todayLocal(), p.startChapter || 0, p.years || 1);
@@ -156,38 +186,66 @@ const isQuota = e => String((e && e.code) || "").includes("resource-exhausted");
    fica na fila local e sobe na próxima sincronização. */
 let syncing = false, syncAgain = false, backoffUntil = 0, backoffLevel = 0;
 async function syncNow(manual) {
-  if (!user || !db) return;
+  const ctx = currentCtx();
+  if (!ctx || !db) return;
   if (syncing) { syncAgain = true; return; }
   if (Date.now() < backoffUntil && !manual) return;
   syncing = true;
   try {
-    await flushPending();
+    await flushPending(ctx);
+    if (!isCurrentCtx(ctx)) return;
     const snap = await db.collection("leituraBibliaPrograms")
-      .where("memberUids", "array-contains", user.uid).get();
+      .where("memberUids", "array-contains", ctx.uid).get();
+    /* Conta trocou durante a busca: descarta o resultado inteiro,
+       sem aplicar nada no estado da conta nova. */
+    if (!isCurrentCtx(ctx)) return;
     const remote = [];
     snap.forEach(doc => remote.push(Object.assign({ cloudId: doc.id }, doc.data())));
     const remoteIds = new Set(remote.map(p => p.cloudId));
-    state.pendingLeave = state.pendingLeave.filter(id => remoteIds.has(id));
-    const hidden = new Set(state.pendingLeave);
+    ctx.state.pendingLeave = ctx.state.pendingLeave.filter(id => remoteIds.has(id));
+    const hidden = new Set(ctx.state.pendingLeave);
     const visible = remote.filter(p => !hidden.has(p.cloudId));
     /* dono conclui saída de quem pediu (__leave__), como no Android */
-    for (const p of visible) await processLeaveRequests(p);
-    const knownIds = new Set(state.programs.map(p => p.cloudId));
-    state.programs = visible.sort((a, b) =>
-      (a.ownerUid === user.uid ? 0 : 1) - (b.ownerUid === user.uid ? 0 : 1)
-      || String(a.name).localeCompare(String(b.name)));
-    for (const p of state.programs) {
-      await ensureOwnMember(p);
-      await fetchSub(p, "marks", knownIds.has(p.cloudId));
-      await fetchSub(p, "comments", knownIds.has(p.cloudId));
+    for (const p of visible) {
+      if (!isCurrentCtx(ctx)) return;
+      await processLeaveRequests(p, ctx);
     }
-    const userDoc = await db.collection("leituraBibliaUsers").doc(user.uid).get();
-    if (userDoc.exists) applyUserDoc(userDoc.data());
-    state.lastSync = Date.now();
+    if (!isCurrentCtx(ctx)) return;
+    const knownIds = new Set(ctx.state.programs.map(p => p.cloudId));
+    /* Programa criado aqui ainda esperando subir não some da tela
+       só porque a nuvem ainda não o conhece. */
+    const pendingProgOps = new Map(ctx.state.pending
+      .filter(o => o.kind === "program").map(o => [o.cloudId, o]));
+    const pendingProgIds = new Set(pendingProgOps.keys());
+    /* Edição ainda na fila fica por cima da foto da nuvem. */
+    for (let i = 0; i < visible.length; i++) {
+      const op = pendingProgOps.get(visible[i].cloudId);
+      if (op && op.fields) visible[i] = Object.assign({}, visible[i], op.fields);
+    }
+    const localOnly = ctx.state.programs.filter(p =>
+      pendingProgIds.has(p.cloudId) && !remoteIds.has(p.cloudId));
+    ctx.state.programs = visible.concat(localOnly).sort((a, b) =>
+      (a.ownerUid === ctx.uid ? 0 : 1) - (b.ownerUid === ctx.uid ? 0 : 1)
+      || String(a.name).localeCompare(String(b.name)));
+    for (const p of ctx.state.programs) {
+      if (!isCurrentCtx(ctx)) return;
+      if (localOnly.includes(p)) continue;
+      await ensureOwnMember(p, ctx);
+      if (!isCurrentCtx(ctx)) return;
+      await fetchSub(p, "marks", knownIds.has(p.cloudId), ctx);
+      if (!isCurrentCtx(ctx)) return;
+      await fetchSub(p, "comments", knownIds.has(p.cloudId), ctx);
+    }
+    if (!isCurrentCtx(ctx)) return;
+    const userDoc = await db.collection("leituraBibliaUsers").doc(ctx.uid).get();
+    if (!isCurrentCtx(ctx)) return;
+    if (userDoc.exists) applyUserDoc(userDoc.data(), ctx);
+    ctx.state.lastSync = Date.now();
     backoffLevel = 0; backoffUntil = 0;
-    saveState();
-    if (manual) syncbar("Sincronizado ✓", "ok");
+    saveStateFor(ctx);
+    if (manual && isCurrentCtx(ctx)) syncbar("Sincronizado ✓", "ok");
   } catch (e) {
+    if (!isCurrentCtx(ctx)) return;
     if (isQuota(e)) {
       backoffLevel = Math.min(backoffLevel + 1, 6);
       const delay = [2, 5, 10, 20, 40, 60][backoffLevel - 1] * 60000;
@@ -200,21 +258,30 @@ async function syncNow(manual) {
     if (syncAgain) { syncAgain = false; syncNow(false); }
   }
 }
-async function fetchSub(p, sub, incremental) {
+async function fetchSub(p, sub, incremental, ctx) {
   const key = p.cloudId + ":" + sub;
   const startedAt = Date.now();
   let query = db.collection("leituraBibliaPrograms").doc(p.cloudId).collection(sub);
-  const wm = state.watermarks[key] || 0;
+  const wm = ctx.state.watermarks[key] || 0;
   if (incremental && wm > 0) query = query.where("updatedAt", ">", wm - 120000);
   const snap = await query.get();
+  if (!isCurrentCtx(ctx)) return;
+  /* Ação local ainda na fila manda mais que a foto velha da nuvem:
+     marcar/desmarcar durante a sincronização não é desfeito pela
+     busca que começou antes. */
+  const pendingIds = new Set(ctx.state.pending.map(o => o.id));
   snap.forEach(doc => {
     const d = doc.data();
     if (sub === "marks") {
-      const set = markSet(p.cloudId, d.uid);
+      if (pendingIds.has("mark:" + p.cloudId + ":" + d.date + ":" + d.uid)) return;
+      if (!ctx.state.marks[p.cloudId]) ctx.state.marks[p.cloudId] = {};
+      const set = new Set(ctx.state.marks[p.cloudId][d.uid] || []);
       if (d.read) set.add(d.date); else set.delete(d.date);
-      marksOf(p.cloudId)[d.uid] = Array.from(set).sort();
+      ctx.state.marks[p.cloudId][d.uid] = Array.from(set).sort();
     } else {
-      const list = state.comments[p.cloudId] || (state.comments[p.cloudId] = []);
+      if (d.authorUid === ctx.uid
+          && pendingIds.has("comment:" + p.cloudId + ":" + d.date)) return;
+      const list = ctx.state.comments[p.cloudId] || (ctx.state.comments[p.cloudId] = []);
       const i = list.findIndex(c => c.date === d.date && c.authorUid === d.authorUid);
       const entry = { date: d.date, authorUid: d.authorUid, authorName: d.authorName || "",
         reference: d.reference || "", text: d.text || "", deleted: !!d.deleted, updatedAt: d.updatedAt || 0 };
@@ -222,141 +289,257 @@ async function fetchSub(p, sub, incremental) {
       else list.push(entry);
     }
   });
-  state.watermarks[key] = startedAt;
+  ctx.state.watermarks[key] = startedAt;
 }
-function applyUserDoc(d) {
-  const remoteUpdated = d.updatedAt || 0;
-  if (state.userDoc && (state.userDoc.updatedAt || 0) > remoteUpdated) return;
-  state.userDoc = { completedReadings: LB.stripSeededCompletedReadings(d.completedReadings || ""),
-    settingsJson: d.settingsJson || "{}", updatedAt: remoteUpdated };
+function applySettingsJson(st, settingsJson) {
   try {
-    const settings = JSON.parse(state.userDoc.settingsJson || "{}");
+    const settings = JSON.parse(settingsJson || "{}");
     for (const [id, one] of Object.entries(settings)) {
-      if (id === "readingFontSize") { state.fontSize = Number(one) || 18; continue; }
-      if (one && typeof one === "object") state.settings[id] = { color: one.color, stroke: one.stroke };
+      if (id === "readingFontSize") { st.fontSize = Number(one) || 18; continue; }
+      if (one && typeof one === "object") st.settings[id] = { color: one.color, stroke: one.stroke };
     }
   } catch (e) {}
 }
-async function ensureOwnMember(p) {
-  const name = user.name || "";
-  const photo = user.photo || "";
-  const curName = (p.memberNames || {})[user.uid] || "";
-  const curPhoto = (p.memberPhotos || {})[user.uid] || "";
+function applyUserDoc(d, ctx) {
+  const st = ctx.state;
+  const remoteUpdated = d.updatedAt || 0;
+  if (st.userDoc && (st.userDoc.updatedAt || 0) > remoteUpdated) return;
+  st.userDoc = { completedReadings: LB.stripSeededCompletedReadings(d.completedReadings || ""),
+    settingsJson: d.settingsJson || "{}", updatedAt: remoteUpdated };
+  applySettingsJson(st, st.userDoc.settingsJson);
+}
+async function ensureOwnMember(p, ctx) {
+  const name = ctx.user.name || "";
+  const photo = ctx.user.photo || "";
+  const curName = (p.memberNames || {})[ctx.uid] || "";
+  const curPhoto = (p.memberPhotos || {})[ctx.uid] || "";
   if (curName === name && curPhoto === photo) return;
-  const update = { updatedAt: Date.now(), updatedBy: user.uid };
-  if (curName !== name) update["memberNames." + user.uid] = name;
-  if (curPhoto !== photo) update["memberPhotos." + user.uid] = photo;
+  if (!isCurrentCtx(ctx)) return;
+  const update = { updatedAt: Date.now(), updatedBy: ctx.uid };
+  if (curName !== name) update["memberNames." + ctx.uid] = name;
+  if (curPhoto !== photo) update["memberPhotos." + ctx.uid] = photo;
   try {
     await db.collection("leituraBibliaPrograms").doc(p.cloudId).update(update);
-    p.memberNames = Object.assign({}, p.memberNames, { [user.uid]: name });
-    p.memberPhotos = Object.assign({}, p.memberPhotos, { [user.uid]: photo });
+    if (!isCurrentCtx(ctx)) return;
+    p.memberNames = Object.assign({}, p.memberNames, { [ctx.uid]: name });
+    p.memberPhotos = Object.assign({}, p.memberPhotos, { [ctx.uid]: photo });
   } catch (e) { /* nome/foto são enfeite importante, não travam nada */ }
 }
-async function processLeaveRequests(p) {
-  if (p.ownerUid !== user.uid) return;
+async function processLeaveRequests(p, ctx) {
+  if (p.ownerUid !== ctx.uid) return;
   const leaving = Object.entries(p.memberNames || {})
     .filter(([, n]) => n === "__leave__").map(([uid]) => uid)
-    .filter(uid => uid !== user.uid);
+    .filter(uid => uid !== ctx.uid);
   if (!leaving.length) return;
+  if (!isCurrentCtx(ctx)) return;
   const memberUids = (p.memberUids || []).filter(u => !leaving.includes(u));
   const memberNames = Object.assign({}, p.memberNames);
   const memberPhotos = Object.assign({}, p.memberPhotos);
   leaving.forEach(u => { delete memberNames[u]; delete memberPhotos[u]; });
   try {
     await db.collection("leituraBibliaPrograms").doc(p.cloudId).update({
-      memberUids, memberNames, memberPhotos, updatedAt: Date.now(), updatedBy: user.uid });
+      memberUids, memberNames, memberPhotos, updatedAt: Date.now(), updatedBy: ctx.uid });
+    if (!isCurrentCtx(ctx)) return;
     p.memberUids = memberUids; p.memberNames = memberNames; p.memberPhotos = memberPhotos;
   } catch (e) {}
 }
-/* fila offline: operações de escrita guardadas no aparelho */
-function queueOp(op) {
-  state.pending = state.pending.filter(o => o.id !== op.id);
-  state.pending.push(op);
-  saveState();
+/* fila offline: operações de escrita guardadas no aparelho.
+   Cada operação ganha uma versão (v) crescente da conta. Ação nova
+   no mesmo dia substitui a antiga na fila, mas o envio em andamento
+   guarda a versão que mandou: ao confirmar, só sai da fila aquela
+   versão — a ação mais nova, feita durante o envio, fica e sobe
+   em seguida. Sem isso, marcar e desmarcar rápido perdia a
+   última ação. */
+function queueOp(op, ctx) {
+  ctx = ctx || currentCtx();
+  if (!ctx) return null;
+  op.v = (ctx.state.opSeq = (Number(ctx.state.opSeq) || 0) + 1);
+  ctx.state.pending = ctx.state.pending.filter(o => o.id !== op.id);
+  ctx.state.pending.push(op);
+  saveStateFor(ctx);
+  return op;
+}
+function newerPendingOp(ctx, op) {
+  return ctx.state.pending.find(o => o.id === op.id && o.v !== op.v) || null;
 }
 let flushing = false, flushAgain = false;
-async function flushPending() {
+async function flushPending(ctx) {
   if (flushing) { flushAgain = true; return; }
-  if (!state.pending.length) return;
+  ctx = ctx || currentCtx();
+  /* Fila de outra conta nunca sobe nesta: se a conta trocou, o
+     envio velho para e a fila espera a conta dela voltar. */
+  if (!ctx || !isCurrentCtx(ctx) || !ctx.state.pending.length) return;
   flushing = true;
+  let failed = false;
   try {
     /* Lotes de até 400: "marcar todos" 100 dias = 100 escritas em
        1 lote, não a fila inteira reenviada a cada dia. Se um lote
        for recusado, cai para um a um só para isolar a operação
-       ruim — ela é descartada e o resto da fila anda. */
-    const ops = LB.orderOps(state.pending);
-    for (const chunk of LB.chunkOps(ops, 400)) {
+       ruim — ela é desfeita aqui, com aviso, e o resto anda. */
+    const ops = LB.orderOps(ctx.state.pending);
+    for (const chunk0 of LB.chunkOps(ops, 400)) {
+      if (!isCurrentCtx(ctx)) return;
+      /* Operação já substituída por ação mais nova não é enviada:
+         sai só a versão velha, a nova fica para o próximo envio. */
+      const chunk = [];
+      for (const op of chunk0) {
+        if (newerPendingOp(ctx, op)) dropOps([op], ctx);
+        else chunk.push(op);
+      }
+      if (!chunk.length) continue;
       try {
         const batch = db.batch();
-        for (const op of chunk) applyOpToBatch(batch, op);
+        for (const op of chunk) applyOpToBatch(batch, op, ctx);
         await batch.commit();
-        dropOps(chunk);
+        dropOps(chunk, ctx);
       } catch (e) {
+        if (!isCurrentCtx(ctx)) return;
         if (LB.isTransientSyncError(e) || isQuota(e)) throw e;
         for (const op of chunk) {
-          try { await applyOp(op); dropOps([op]); }
+          if (!isCurrentCtx(ctx)) return;
+          if (newerPendingOp(ctx, op)) { dropOps([op], ctx); continue; }
+          try { await applyOp(op, ctx); dropOps([op], ctx); }
           catch (e2) {
-            if (LB.isPermanentSyncError(e2)) { dropOps([op]); onOpDropped(op); }
+            if (!isCurrentCtx(ctx)) return;
+            if (LB.isPermanentSyncError(e2)) { dropOps([op], ctx); onOpDropped(op, ctx); }
             else throw e2;
           }
         }
       }
     }
+  } catch (e) {
+    failed = true;
+    throw e;
   } finally {
     flushing = false;
-    if (flushAgain) { flushAgain = false; flushPending().catch(() => {}); }
+    /* Ação feita durante o envio (versão mais nova na fila) sobe
+       agora; se a conta trocou, quem sobe é a fila da conta atual. */
+    const cur = currentCtx();
+    if (flushAgain || (!failed && cur && cur.state.pending.length
+        && (!isCurrentCtx(ctx) || ctx.state.pending.length))) {
+      flushAgain = false;
+      flushPending().catch(() => {});
+    }
   }
 }
-function dropOps(ops) {
-  const ids = new Set(ops.map(o => o.id));
-  state.pending = state.pending.filter(o => !ids.has(o.id));
-  saveState();
+function dropOps(ops, ctx) {
+  /* Só apaga a versão exata que foi enviada/recusada. */
+  const sent = new Map(ops.map(o => [o.id, o.v]));
+  ctx.state.pending = ctx.state.pending.filter(o =>
+    !(sent.has(o.id) && sent.get(o.id) === o.v));
+  saveStateFor(ctx);
 }
-function onOpDropped(op) {
-  /* operação que a nuvem nunca vai aceitar (programa excluído,
-     edição de quem não é dono): sai da fila sem travar o resto */
-  if (op.kind === "leave")
-    state.pendingLeave = state.pendingLeave.filter(id => id !== op.cloudId);
-  saveState();
+function onOpDropped(op, ctx) {
+  /* Operação que a nuvem nunca vai aceitar (sem permissão,
+     programa excluído, edição de quem não é dono): desfaz o
+     efeito local para a tela não ficar diferente dos outros
+     aparelhos, avisa em português simples e não trava o resto. */
+  const st = ctx.state;
+  const newer = newerPendingOp(ctx, op);
+  if (newer) {
+    /* Já há ação mais nova no mesmo lugar: ela manda. Só passa
+       para ela o "antes" desta, para um eventual desfazer dela
+       voltar ao estado que a nuvem realmente tem. */
+    if ("prev" in op) newer.prev = op.prev;
+    saveStateFor(ctx);
+    return;
+  }
+  let msg = "A nuvem não aceitou uma mudança (sem permissão), então desfiz ela aqui.";
+  if (op.kind === "mark") {
+    const prev = typeof op.prev === "boolean" ? op.prev : !op.read;
+    if (!st.marks[op.cloudId]) st.marks[op.cloudId] = {};
+    const set = new Set(st.marks[op.cloudId][op.markUid] || []);
+    if (prev) set.add(op.date); else set.delete(op.date);
+    st.marks[op.cloudId][op.markUid] = Array.from(set).sort();
+    msg = "A nuvem não aceitou essa marcação (sem permissão), então desfiz ela aqui.";
+  } else if (op.kind === "comment") {
+    const list = st.comments[op.cloudId] || (st.comments[op.cloudId] = []);
+    const i = list.findIndex(c => c.date === op.date && c.authorUid === ctx.uid);
+    if (op.prev) { if (i >= 0) list[i] = snap(op.prev); else list.push(snap(op.prev)); }
+    else if (i >= 0) list.splice(i, 1);
+    msg = "A nuvem não aceitou esse comentário (sem permissão), então desfiz ele aqui.";
+  } else if (op.kind === "program") {
+    if (op.prev === null) {
+      /* Criação recusada: o programa não existe na nuvem. */
+      st.programs = st.programs.filter(x => x.cloudId !== op.cloudId);
+      delete st.marks[op.cloudId]; delete st.comments[op.cloudId];
+      st.pending = st.pending.filter(o => o.cloudId !== op.cloudId);
+    } else if (op.prev) {
+      const i = st.programs.findIndex(x => x.cloudId === op.cloudId);
+      if (i >= 0) st.programs[i] = snap(op.prev); else st.programs.push(snap(op.prev));
+    } else if (isCurrentCtx(ctx)) {
+      /* Fila antiga sem "antes": a próxima sincronização traz a
+         versão da nuvem por cima da edição recusada. */
+      syncNow(false);
+    }
+    msg = "A nuvem não aceitou essa mudança no programa (sem permissão), então desfiz ela aqui.";
+  } else if (op.kind === "leave") {
+    st.pendingLeave = st.pendingLeave.filter(id => id !== op.cloudId);
+    if (op.prev && !st.programs.some(x => x.cloudId === op.cloudId))
+      st.programs.push(snap(op.prev));
+    else if (!op.prev && isCurrentCtx(ctx)) syncNow(false);
+    msg = "A nuvem não aceitou sua saída do programa, então ele voltou para a sua lista.";
+  } else if (op.kind === "user") {
+    if (op.prev) {
+      st.userDoc = snap(op.prev.userDoc);
+      st.settings = snap(op.prev.settings) || {};
+      st.fontSize = op.prev.fontSize || 18;
+    } else {
+      if (st.userDoc) st.userDoc.updatedAt = 0;
+      if (isCurrentCtx(ctx)) syncNow(false);
+    }
+    msg = "A nuvem não aceitou essa mudança nas suas configurações (sem permissão), então desfiz ela aqui.";
+  }
+  saveStateFor(ctx);
+  if (isCurrentCtx(ctx)) { toast(msg); syncbar(msg, "err"); render(); }
 }
-function opTarget(op) {
+function opTarget(op, ctx) {
   const now = Date.now();
   if (op.kind === "mark") return [db.collection("leituraBibliaPrograms").doc(op.cloudId)
     .collection("marks").doc(op.date + "_" + op.markUid),
-    { date: op.date, uid: op.markUid, read: op.read, updatedAt: now, updatedBy: user.uid }];
+    { date: op.date, uid: op.markUid, read: op.read, updatedAt: now, updatedBy: ctx.uid }];
   if (op.kind === "comment") return [db.collection("leituraBibliaPrograms").doc(op.cloudId)
-    .collection("comments").doc(op.date + "_" + user.uid),
-    { date: op.date, authorUid: user.uid, authorName: user.name || "",
+    .collection("comments").doc(op.date + "_" + ctx.uid),
+    { date: op.date, authorUid: ctx.uid, authorName: ctx.user.name || "",
       reference: op.reference || "", text: op.text || "", deleted: !!op.deleted,
-      updatedAt: now, updatedBy: user.uid }];
+      updatedAt: now, updatedBy: ctx.uid }];
   if (op.kind === "program") return [db.collection("leituraBibliaPrograms").doc(op.cloudId),
-    Object.assign({}, op.fields, { updatedAt: now, updatedBy: user.uid })];
+    Object.assign({}, op.fields, { updatedAt: now, updatedBy: ctx.uid })];
   if (op.kind === "leave") return [db.collection("leituraBibliaPrograms").doc(op.cloudId),
-    { ["memberNames." + user.uid]: "__leave__", updatedAt: now, updatedBy: user.uid }];
-  return [db.collection("leituraBibliaUsers").doc(user.uid),
-    Object.assign({}, op.fields, { updatedAt: now, updatedBy: user.uid })];
+    { ["memberNames." + ctx.uid]: "__leave__", updatedAt: now, updatedBy: ctx.uid }];
+  return [db.collection("leituraBibliaUsers").doc(ctx.uid),
+    Object.assign({}, op.fields, { updatedAt: now, updatedBy: ctx.uid })];
 }
-function applyOpToBatch(batch, op) {
-  const [ref, fields] = opTarget(op);
+function applyOpToBatch(batch, op, ctx) {
+  const [ref, fields] = opTarget(op, ctx);
   if (op.kind === "leave") batch.update(ref, fields);
   else batch.set(ref, fields, { merge: true });
 }
-async function applyOp(op) {
-  const [ref, fields] = opTarget(op);
+async function applyOp(op, ctx) {
+  const [ref, fields] = opTarget(op, ctx);
   if (op.kind === "leave") await ref.update(fields);
   else await ref.set(fields, { merge: true });
 }
 async function writeOps(ops) {
-  for (const op of ops) queueOp(op);
-  try { await flushPending(); }
-  catch (e) { if (isQuota(e)) syncNow(false); }
+  const ctx = currentCtx();
+  if (!ctx) return;
+  for (const op of ops) queueOp(op, ctx);
+  try { await flushPending(ctx); }
+  catch (e) { if (isQuota(e) && isCurrentCtx(ctx)) syncNow(false); }
 }
 async function writeOp(op) {
-  queueOp(op);
-  try { await flushPending(); }
-  catch (e) { if (isQuota(e)) syncNow(false); }
+  const ctx = currentCtx();
+  if (!ctx) return;
+  queueOp(op, ctx);
+  try { await flushPending(ctx); }
+  catch (e) { if (isQuota(e) && isCurrentCtx(ctx)) syncNow(false); }
 }
-function pushUserDoc() {
+/* Foto do "antes" para desfazer se a nuvem recusar a operação. */
+function userPrev() {
+  return { userDoc: snap(state.userDoc), settings: snap(state.settings),
+    fontSize: state.fontSize };
+}
+function pushUserDoc(prev) {
   const settings = {};
   for (const [id, one] of Object.entries(state.settings)) settings[id] = one;
   settings.readingFontSize = state.fontSize;
@@ -365,14 +548,14 @@ function pushUserDoc() {
     settingsJson: JSON.stringify(settings) };
   state.userDoc = Object.assign({}, state.userDoc, fields, { updatedAt: Date.now() });
   saveState();
-  writeOp({ id: "user", kind: "user", fields });
+  writeOp({ id: "user", kind: "user", fields, prev: prev || userPrev() });
 }
-function pushProgram(p) {
+function pushProgram(p, prev) {
   const fields = { ownerUid: p.ownerUid, shared: !!p.shared,
     sharedSymbol: LB.normalizeSharedSymbol(p.sharedSymbol), name: p.name,
     years: p.years, startChapter: p.startChapter, startDate: p.startDate, segments: p.segments };
   saveState();
-  writeOp({ id: "prog:" + p.cloudId, kind: "program", cloudId: p.cloudId, fields });
+  writeOp({ id: "prog:" + p.cloudId, kind: "program", cloudId: p.cloudId, fields, prev });
 }
 
 /* ---------- ações ---------- */
@@ -392,23 +575,26 @@ function toggleMark(p, date, together) {
   }
   saveState(); render();
   writeOp({ id: "mark:" + p.cloudId + ":" + date + ":" + kind, kind: "mark",
-    cloudId: p.cloudId, date, markUid: kind, read: nowRead });
+    cloudId: p.cloudId, date, markUid: kind, read: nowRead, prev: !nowRead });
   if (togetherRemoved) writeOp({ id: "mark:" + p.cloudId + ":" + date + ":together",
-    kind: "mark", cloudId: p.cloudId, date, markUid: "together", read: false });
+    kind: "mark", cloudId: p.cloudId, date, markUid: "together", read: false, prev: true });
 }
 function saveComment(p, date, text, reference) {
   const list = state.comments[p.cloudId] || (state.comments[p.cloudId] = []);
   const i = list.findIndex(c => c.date === date && c.authorUid === user.uid);
+  const prev = i >= 0 ? snap(list[i]) : null;
   const entry = { date, authorUid: user.uid, authorName: user.name || "",
     reference: reference || "", text: text || "", deleted: !text, updatedAt: Date.now() };
   if (i >= 0) list[i] = entry; else list.push(entry);
   delete commentDrafts[p.cloudId + "|" + date];
   saveState(); render();
   writeOp({ id: "comment:" + p.cloudId + ":" + date, kind: "comment", cloudId: p.cloudId,
-    date, text: entry.text, reference: entry.reference, deleted: entry.deleted });
+    date, text: entry.text, reference: entry.reference, deleted: entry.deleted, prev });
   toast(text ? "Comentário guardado 💭" : "Comentário excluído.");
 }
 async function createProgram({ name, years, startChapter, startDate, shared }) {
+  const ctx = currentCtx();
+  const prevUser = userPrev();
   const localId = "p" + Date.now();
   const cloudId = user.uid + "_" + localId;
   const segments = LB.serializeSegments(LB.initialFrom(startDate, startChapter, years));
@@ -422,13 +608,15 @@ async function createProgram({ name, years, startChapter, startDate, shared }) {
   try {
     const { cloudId: _omit, ...fields } = p;
     await db.collection("leituraBibliaPrograms").doc(cloudId)
-      .set(Object.assign({}, fields, { updatedAt: Date.now(), updatedBy: user.uid }));
-    pushUserDoc();
+      .set(Object.assign({}, fields, { updatedAt: Date.now(), updatedBy: ctx.uid }));
+    if (!isCurrentCtx(ctx)) return;
+    pushUserDoc(prevUser);
     toast("Programa “" + name + "” criado.");
   } catch (e) {
     const { cloudId: _o, ...rest } = p;
-    queueOp({ id: "prog:" + cloudId, kind: "program", cloudId, fields: rest });
-    toast("Programa criado aqui; sobe quando houver internet.");
+    /* Na fila da conta que criou, mesmo se a conta trocou no meio. */
+    queueOp({ id: "prog:" + cloudId, kind: "program", cloudId, fields: rest, prev: null }, ctx);
+    if (isCurrentCtx(ctx)) toast("Programa criado aqui; sobe quando houver internet.");
   }
 }
 async function generateInvite(p) {
@@ -443,30 +631,33 @@ async function generateInvite(p) {
   return code;
 }
 async function joinWithCode(typed) {
+  const ctx = currentCtx();
   const code = LB.normalizeInviteCode(typed);
   if (!LB.isPlausibleInviteCode(code)) throw new Error("código inválido — confira e digite de novo");
   const invite = await db.collection("leituraBibliaInvites").doc(code).get();
   if (!invite.exists) throw new Error("código não encontrado — confira e tente de novo");
   const cloudId = invite.data().programId;
-  state.pendingLeave = state.pendingLeave.filter(id => id !== cloudId);
+  ctx.state.pendingLeave = ctx.state.pendingLeave.filter(id => id !== cloudId);
   try {
     await db.collection("leituraBibliaPrograms").doc(cloudId).update({
       joinCodeAttempt: code,
-      ["memberNames." + user.uid]: user.name || "",
-      memberUids: firebase.firestore.FieldValue.arrayUnion(user.uid),
-      updatedAt: Date.now(), updatedBy: user.uid });
+      ["memberNames." + ctx.uid]: ctx.user.name || "",
+      memberUids: firebase.firestore.FieldValue.arrayUnion(ctx.uid),
+      updatedAt: Date.now(), updatedBy: ctx.uid });
   } catch (e) {
     const mine = await db.collection("leituraBibliaPrograms")
-      .where("memberUids", "array-contains", user.uid).get();
+      .where("memberUids", "array-contains", ctx.uid).get();
     let already = false;
     mine.forEach(d => { if (d.id === cloudId) already = true; });
     if (!already) throw e;
   }
+  if (!isCurrentCtx(ctx)) return "programa compartilhado";
   await syncNow(false);
   const p = programById(cloudId);
   return p ? p.name : "programa compartilhado";
 }
 async function deleteProgram(p) {
+  const ctx = currentCtx();
   /* dono exclui para todos: apaga o que as regras deixam (marcações
      dele e "together", comentários dele, convite) e o programa */
   for (const sub of ["marks", "comments"]) {
@@ -474,7 +665,7 @@ async function deleteProgram(p) {
     const refs = [];
     snap.forEach(doc => {
       const d = doc.data();
-      const mine = sub === "marks" ? (d.uid === user.uid || d.uid === "together") : d.authorUid === user.uid;
+      const mine = sub === "marks" ? (d.uid === ctx.uid || d.uid === "together") : d.authorUid === ctx.uid;
       if (mine) refs.push(doc.ref);
     });
     /* lotes de 400: programa de 2 anos tem centenas de marcações e
@@ -485,23 +676,26 @@ async function deleteProgram(p) {
       await batch.commit();
     }
   }
-  state.pending = state.pending.filter(o => o.cloudId !== p.cloudId);
+  ctx.state.pending = ctx.state.pending.filter(o => o.cloudId !== p.cloudId);
   if (p.inviteCode) {
     try { await db.collection("leituraBibliaInvites").doc(p.inviteCode).delete(); } catch (e) {}
   }
   await db.collection("leituraBibliaPrograms").doc(p.cloudId).delete();
-  state.programs = state.programs.filter(x => x.cloudId !== p.cloudId);
-  delete state.marks[p.cloudId]; delete state.comments[p.cloudId];
-  saveState(); render();
+  ctx.state.programs = ctx.state.programs.filter(x => x.cloudId !== p.cloudId);
+  delete ctx.state.marks[p.cloudId]; delete ctx.state.comments[p.cloudId];
+  saveStateFor(ctx);
+  if (isCurrentCtx(ctx)) render();
 }
 async function leaveProgram(p) {
+  const ctx = currentCtx();
+  const prev = snap(p);
   if (!state.pendingLeave.includes(p.cloudId)) state.pendingLeave.push(p.cloudId);
   state.programs = state.programs.filter(x => x.cloudId !== p.cloudId);
   saveState(); render();
   /* na fila: sem internet a saída não se perde, sobe na próxima
      sincronização e o dono conclui a remoção */
-  queueOp({ id: "leave:" + p.cloudId, kind: "leave", cloudId: p.cloudId });
-  try { await flushPending(); }
+  queueOp({ id: "leave:" + p.cloudId, kind: "leave", cloudId: p.cloudId, prev }, ctx);
+  try { await flushPending(ctx); }
   catch (e) { toast("Saída registrada aqui; confirma quando houver internet."); }
 }
 
@@ -1092,9 +1286,10 @@ function completedReadings() {
   });
 }
 function saveCompletedReadings(list) {
+  const prev = userPrev();
   state.userDoc = Object.assign({}, state.userDoc, {
     completedReadings: list.map(r => [r.title, r.start, r.end].join("|")).join("\n") });
-  pushUserDoc(); render();
+  pushUserDoc(prev); render();
 }
 function achievementsHtml() {
   const readings = completedReadings();
@@ -1492,7 +1687,7 @@ document.addEventListener("click", async e => {
         marksOf(p.cloudId)[user.uid] = Array.from(set).sort();
         saveState(); render();
         writeOps(overdue.map(d => ({ id: "mark:" + p.cloudId + ":" + d + ":" + user.uid,
-          kind: "mark", cloudId: p.cloudId, date: d, markUid: user.uid, read: true })));
+          kind: "mark", cloudId: p.cloudId, date: d, markUid: user.uid, read: true, prev: false })));
       }
     }
     else if (action === "copy") {
@@ -1510,8 +1705,9 @@ document.addEventListener("click", async e => {
       toast("Leitura copiada — é só colar no aplicativo de leitura 📋");
     }
     else if (action === "font-minus" || action === "font-plus") {
+      const prev = userPrev();
       state.fontSize = Math.max(14, Math.min(30, state.fontSize + (action === "font-plus" ? 1 : -1)));
-      saveState(); render(); pushUserDoc();
+      saveState(); render(); pushUserDoc(prev);
     }
     else if (action === "comment-save") {
       saveComment(p, date, $("#comment-text").value.trim(), $("#comment-ref").value.trim());
@@ -1533,7 +1729,7 @@ document.addEventListener("click", async e => {
     }
     else if (action === "rename" && p.ownerUid === user.uid) {
       const name = prompt("Nome do programa", p.name);
-      if (name && name.trim()) { p.name = name.trim().slice(0, 40); pushProgram(p); render(); }
+      if (name && name.trim()) { const prev = snap(p); p.name = name.trim().slice(0, 40); pushProgram(p, prev); render(); }
     }
     else if (action === "new-program") { showDialog(programFormHtml(null)); wireProgramForm(null); }
     else if (action === "config" && p.ownerUid === user.uid) { showDialog(programFormHtml(p)); wireProgramForm(p); }
@@ -1548,6 +1744,7 @@ document.addEventListener("click", async e => {
       const scheduleChanged = form.years !== p.years || form.startChapter !== p.startChapter
         || form.startDate !== p.startDate;
       if (scheduleChanged && !confirm("Refazer a programação?\n\nAs marcações de dias passados ficam guardadas; as de hoje em diante serão removidas, porque a leitura de cada dia muda.")) return;
+      const prev = snap(p);
       p.name = form.name;
       if (p.ownerUid === user.uid) p.shared = form.shared;
       if (scheduleChanged) {
@@ -1559,22 +1756,23 @@ document.addEventListener("click", async e => {
           const removed = (marksOf(p.cloudId)[kind] || []).filter(d => d >= today);
           marksOf(p.cloudId)[kind] = kept;
           writeOps(removed.map(d => ({ id: "mark:" + p.cloudId + ":" + d + ":" + kind,
-            kind: "mark", cloudId: p.cloudId, date: d, markUid: kind, read: false })));
+            kind: "mark", cloudId: p.cloudId, date: d, markUid: kind, read: false, prev: true })));
         }
       }
-      closeDialog(); pushProgram(p); render();
+      closeDialog(); pushProgram(p, prev); render();
       toast("Programa salvo ✓");
     }
     else if (action === "color" || action === "stroke") {
+      const prev = userPrev();
       const localId = LB.localIdFor(p.cloudId, p.ownerUid, user.uid);
       state.settings[localId] = Object.assign({ color: programColor(p), stroke: programStroke(p) },
         state.settings[localId]);
       if (action === "color") state.settings[localId].color = Number(el.dataset.color);
       else state.settings[localId].stroke = Number(el.dataset.stroke);
-      saveState(); render(); pushUserDoc();
+      saveState(); render(); pushUserDoc(prev);
     }
     else if (action === "symbol" && p.ownerUid === user.uid) {
-      p.sharedSymbol = el.dataset.symbol; pushProgram(p); render();
+      const prev = snap(p); p.sharedSymbol = el.dataset.symbol; pushProgram(p, prev); render();
     }
     else if (action === "invite") {
       const code = await generateInvite(p);
@@ -1672,12 +1870,16 @@ if (auth) {
   auth.onAuthStateChanged(u => {
     if (u) {
       const changedAccount = !user || user.uid !== u.uid;
+      /* Nova geração: sincronização/envio começados na conta
+         anterior param de aplicar resultado e de enviar fila. */
+      if (changedAccount) authGen++;
       user = { uid: u.uid, name: u.displayName || "", email: u.email || "", photo: u.photoURL || "" };
       if (changedAccount) { state = loadState(u.uid); screen = "home"; navStack = []; }
       render();
       syncNow(false);
       ensureBible();
     } else {
+      if (user) authGen++;
       user = null; state = emptyState(); screen = "home"; navStack = [];
       render();
     }
