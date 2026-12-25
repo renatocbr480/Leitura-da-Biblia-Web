@@ -5,7 +5,7 @@
    na instalação — sem isso, abrir offline depois da primeira visita
    caía em branco porque o index pede app.js?v=8 e o cache só tinha
    app.js sem versão, e o login nem carregava. */
-const CACHE = "leitura-biblia-web-v8";
+const CACHE = "leitura-biblia-web-v9";
 const SHELL = ["./", "./index.html", "./app.js?v=8", "./logic.js?v=8",
   "./manifest.webmanifest", "./icon.svg",
   "https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js",
