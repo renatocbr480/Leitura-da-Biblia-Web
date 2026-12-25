@@ -1,12 +1,12 @@
 {
-  "name": "Leitura da Bíblia",
-  "short_name": "Leitura",
+  "name": "Leitura da Bíblia Genuss",
+  "short_name": "Leitura Genuss",
   "lang": "pt-BR",
   "start_url": ".",
   "scope": ".",
   "display": "standalone",
-  "background_color": "#5d3484",
-  "theme_color": "#5d3484",
+  "background_color": "#e8e8e8",
+  "theme_color": "#e8e8e8",
   "icons": [
     {
       "src": "icon.svg",

@@ -1,5 +1,5 @@
 "use strict";
-/* Leitura da Bíblia Web — lógica pura (programação, TAGs, copiar para
+/* Leitura da Bíblia Genuss Web — lógica pura (programação, TAGs, copiar para
    ouvir, convite, conquistas). Porte fiel das classes Java do Android
    (BibleSchedule, ProgramTags, ListeningText, SyncLogic) para a versão
    web gerar exatamente os mesmos dias/textos que o aplicativo.
@@ -226,7 +226,17 @@ function withPaceFrom(segs, fromDate, charsPerDay) {
   return result;
 }
 
-/* ---------- TAGs do cartão (v2.31) ---------- */
+/* Título da leitura do dia na inicial (v2.36): a quebra de linha só
+   pode acontecer depois do travessão, nunca no meio do nome do
+   livro — espaços dentro de cada lado viram espaço inquebrável e
+   sobra o espaço comum depois do "–" como ponto de quebra.
+   Ex.: "1 Tessalonicenses 3 –" / "2 Tessalonicenses 3". */
+function readingTitleWrap(title) {
+  return String(title).split(" – ")
+    .map(part => part.replace(/ /g, "\u00a0")).join(" – ");
+}
+
+/* ---------- TAGs do cartão (v2.31; ritmo fora do chip na v2.36) ---------- */
 function paceMinutes(charsPerDay) {
   const minutes = charsPerDay / CHARS_PER_MINUTE;
   const number = minutes === Math.floor(minutes) ? String(minutes)
@@ -243,7 +253,8 @@ function programTags(percent, doneDays, totalDays, overdueDays, charsPerDay) {
   if (remaining === 0 && total > 0) tags.push("Concluído 🎉");
   else if (overdueDays > 0) tags.push("⏳ " + overdueDays + (overdueDays === 1 ? " dia atrasado" : " dias atrasados"));
   else tags.push("Em dia ✓");
-  tags.push("Ritmo " + paceMinutes(charsPerDay));
+  /* Ritmo fora do chip (v2.36): o ≈min fica na linha da leitura
+     de hoje. charsPerDay continua no parâmetro por compatibilidade. */
   return tags;
 }
 
@@ -428,7 +439,7 @@ root.LB = { BOOKS, ABBR, CHAPTERS, CHARS, VERSES, TOTAL_CHAPTERS, TOTAL_CHARS, C
   parseSegments, serializeSegments, initialFrom, calibratedCharsPerDay,
   startDateOf, endDateOf, totalDaysOf, segmentFor, paceFor, startOffsetOf,
   rangeFor, verseRangeFor, readingFor, minutesFor, withPaceFrom,
-  paceMinutes, programTags, listeningText, listeningSummary,
+  paceMinutes, programTags, readingTitleWrap, listeningText, listeningSummary,
   normalizeInviteCode, isPlausibleInviteCode, newInviteCode, formatInviteCode,
   SHARED_SYMBOLS, normalizeSharedSymbol, togetherLabel, joinNames, readersLabel,
   localIdFor, stripSeededCompletedReadings, currentStreak, normalizeText,

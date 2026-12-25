@@ -1,5 +1,5 @@
 "use strict";
-/* Leitura da Bíblia — versão web (iPhone/navegador).
+/* Leitura da Bíblia Genuss — versão web (iPhone/navegador).
    Mesma conta Google, mesmo Firebase/Firestore e mesmas regras do
    aplicativo Android: programas, marcações, comentários e registro
    sincronizam entre os aparelhos. O texto da Bíblia NÃO fica neste
@@ -992,10 +992,18 @@ function chapterVerses(global) {
 /* ---------- interface ---------- */
 const NAV = [["home", "🏠", "Início"], ["calendar", "🗓️", "Calendário"],
   ["achievements", "🏅", "Conquistas"], ["settings", "⚙️", "Ajustes"]];
-function header(title, sub) {
-  return `<header class="top"><img src="icon.svg" alt="">
+function header(title, sub, banner) {
+  return `<header class="top${banner ? " banner" : ""}"><img src="icon.svg" alt="">
     <div class="grow"><h1>${esc(title)}</h1><div class="sub">${esc(sub || "")}</div></div></header>`;
 }
+/* Ação da inicial com nome embaixo (v2.36): círculo + rótulo,
+   a fileira inteira tocável. */
+function actionHtml(action, p, date, icon, label, circleCls, circleStyle, aria) {
+  return `<button class="action" data-action="${action}" data-id="${esc(p.cloudId)}" data-date="${date}" aria-label="${esc(aria)}">
+    <span class="circle ${circleCls || ""}"${circleStyle ? ` style="${circleStyle}"` : ""}>${icon}</span>
+    <span class="action-label">${esc(label)}</span></button>`;
+}
+const JW_ICON = `<svg width="30" height="30" viewBox="0 0 48 48" aria-hidden="true"><path fill="#fff" d="M24 15.5C20.5 12.8 15.8 12.2 11.5 13.4v19.2c4.3-1.2 9-.6 12.5 2.1z"/><path fill="#fff" d="M24 15.5c3.5-2.7 8.2-3.3 12.5-2.1v19.2c-4.3-1.2-9-.6-12.5 2.1z"/><path stroke="#5B3A8E" stroke-width="1.6" d="M24 15.5v19.2"/></svg>`;
 function avatarsHtml(p) {
   const members = (p.memberUids || []).filter(u => (p.memberNames || {})[u] !== "__leave__")
     .sort((a, b) => (a === p.ownerUid ? -1 : 0) - (b === p.ownerUid ? -1 : 0));
@@ -1072,23 +1080,29 @@ function programCard(p) {
     <div class="progress"><i style="width:${percent}%;background:${colorCss}"></i></div>
     <div class="tags">${tags.map((t, i) => i === 0
       ? `<span class="tag" style="background:${colorCss};border-color:${colorCss};color:#fff">${esc(t)}</span>`
+      : t === "Em dia ✓"
+      ? `<span class="tag" style="background:#e6f4ea;border-color:#8fd0ae;color:#047857">${esc(t)}</span>`
       : `<span class="tag" style="background:${blend(color, .88)};border-color:${blend(color, .55)}">${esc(t)}</span>`).join("")}</div>
-    <div class="today-line">Hoje: <span class="ref">${esc(LB.readingFor(segs, today))}</span>
-      ${inRange ? `<span class="muted small">· ≈${LB.minutesFor(segs, today)} min</span>` : ""}</div>
-    ${readers.length ? `<div class="readers">${esc(LB.readersLabel(readers, true))}</div>` : ""}
-    <div class="symbols">
-      <button class="circle" data-action="read" data-id="${esc(p.cloudId)}" data-date="${today}" aria-label="Ler hoje">📖</button>
-      ${inRange ? jwButtonHtml(p, today, false) : ""}
-      <button class="circle" data-action="schedule" data-id="${esc(p.cloudId)}" aria-label="Programação">🗓️</button>
-      <button class="circle ${todayComment ? "" : "faded"}" data-action="comment" data-id="${esc(p.cloudId)}" data-date="${today}" aria-label="Comentário do dia">💭</button>
-      <span class="grow"></span>
+    <div class="today-row">
+      <div class="grow">
+        <div class="today-line">Hoje: <span class="ref">${esc(LB.readingTitleWrap(LB.readingFor(segs, today)))}</span>
+          ${inRange ? `<span class="muted small">· ≈${LB.minutesFor(segs, today)} min</span>` : ""}</div>
+        ${readers.length ? `<div class="readers">${esc(LB.readersLabel(readers, true))}</div>` : ""}
+      </div>
       ${p.shared && inRange ? `<button class="mark-circle together-done" style="background:${together ? colorCss : "transparent"};border-color:${colorCss};color:${together ? "#fff" : colorCss}" data-action="mark-together" data-id="${esc(p.cloudId)}" data-date="${today}" aria-label="${esc(LB.togetherLabel(p.sharedSymbol, true))}">${together ? "✓" : esc(LB.normalizeSharedSymbol(p.sharedSymbol))}</button>` : ""}
       ${inRange ? `<button class="mark-circle ${mine ? "done" : ""}" data-action="mark" data-id="${esc(p.cloudId)}" data-date="${today}" aria-label="Marcar como lido">${mine ? "✓" : ""}</button>` : ""}
+    </div>
+    <div class="actions">
+      ${inRange ? actionHtml("jw", p, today, JW_ICON, "JW Library", "jw", `border-color:${colorCss};box-shadow:0 0 0 2px ${colorCss}`, "Abrir esta leitura no JW Library") : ""}
+      ${actionHtml("read", p, today, "📕", "Bíblia interna", "", "", "Ler a leitura de hoje na Bíblia interna")}
+      ${actionHtml("schedule", p, today, "📅", "Calendário", "", "", "Ver programação completa")}
+      ${actionHtml("comment", p, today, "💭", "Reflexão", todayComment ? "" : "faded", "", "Comentário do dia")}
+      ${inRange ? actionHtml("copy", p, today, "📋", "Copiar", "", "", "Copiar leitura para ouvir, sem os números dos versículos") : ""}
     </div>
   </section>`;
 }
 function homeHtml() {
-  let html = header("Leitura da Bíblia", user ? "Olá, " + (user.name || "").split(" ")[0] + " 👋" : "");
+  let html = header("Leitura da Bíblia Genuss", user ? "Olá, " + (user.name || "").split(" ")[0] + " 👋" : "", true);
   if (!state.programs.length) {
     html += `<section class="card empty"><div class="big">📖</div>
       <p class="bold">Nenhum programa ainda</p>
@@ -1099,7 +1113,7 @@ function homeHtml() {
       </div></section>`;
   } else {
     html += state.programs.map(programCard).join("");
-    html += `<div class="row" style="margin-top:4px">
+    html += `<div class="row">
       <button class="btn sec small" data-action="new-program">＋ Novo programa</button>
       <button class="btn sec small" data-action="join">Entrar com código</button></div>`;
   }
@@ -1464,7 +1478,7 @@ function quickHtml() {
   return html;
 }
 function loginHtml() {
-  return header("Leitura da Bíblia", "Sua leitura, em qualquer aparelho 📖")
+  return header("Leitura da Bíblia Genuss", "Sua leitura, em qualquer aparelho 📖", true)
     + `<section class="card empty"><div class="big">📖</div>
     <p class="bold">Entre com a sua conta Google</p>
     <p class="muted">Os mesmos programas, marcações e comentários do aplicativo Android aparecem aqui.</p>
