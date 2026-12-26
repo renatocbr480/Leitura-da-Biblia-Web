@@ -401,6 +401,13 @@ function suggestedReadingEnd(startIso) {
   const d = new Date(Date.UTC(p[0] + 1, p[1] - 1, p[2]));
   return fmtDate(d.getTime() - DAY);
 }
+/* Duração da leitura completa em dias, contando início e término
+   (selinho do quadradinho); 0 sem datas válidas. */
+function readingDurationDays(startRaw, endRaw) {
+  const start = parseReadingDate(startRaw), end = parseReadingDate(endRaw);
+  if (!start || !end || end < start) return 0;
+  return Math.round((Date.parse(end) - Date.parse(start)) / DAY) + 1;
+}
 function withinSixMonths(startIso, endIso) {
   if (!startIso || !endIso || endIso < startIso) return false;
   const p = startIso.split("-").map(Number);
@@ -576,6 +583,7 @@ root.LB = { BOOKS, ABBR, CHAPTERS, CHARS, VERSES, TOTAL_CHAPTERS, TOTAL_CHARS, C
   SHARED_SYMBOLS, normalizeSharedSymbol, togetherLabel, joinNames, readersLabel,
   localIdFor, stripSeededCompletedReadings, currentStreak, normalizeText,
   parseReadingDate, formatReadingDate, suggestedReadingEnd, withinSixMonths,
+  readingDurationDays,
   bestStreak, achievementsCompute, newlyUnlocked, readingAlreadyRegistered,
   jwCode, jwBibleParam, jwDeepLink, jwWebLink };
 if (typeof module !== "undefined" && module.exports) module.exports = root.LB;

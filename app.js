@@ -57,6 +57,7 @@ let calMonth = null;          // "yyyy-mm"
 let calDay = LB.todayLocal();
 let settingsSub = null;   // subconfiguração aberta (null = lista dos Ajustes)
 let settingsProgram = null; // programa aberto nos Ajustes (null = lista de programas)
+let readingFormOpen = false; // formulário de nova leitura completa (quadradinho ＋)
 let bible = null;             // {books:[{chapters:[[versos]]}]}
 let bibleState = "idle";      // idle|loading|ready|error
 let bibleProgress = "";
@@ -1281,11 +1282,13 @@ function calendarHtml() {
     const mine = markSet(p.cloudId, user.uid).has(calDay);
     const together = markSet(p.cloudId, "together").has(calDay);
     const readers = otherReaders(p, calDay);
-    html += `<section class="card"><div class="row">
-      <span class="dot" style="width:12px;height:12px;border-radius:50%;background:${cssColor(programColor(p))};flex:none"></span>
-      <span class="grow"><span class="bold">${esc(p.name)}</span><br>
-      <span class="muted small">${inRange ? esc(LB.readingFor(segs, calDay)) : esc(LB.readingFor(segs, calDay))}</span>
-      ${readers.length ? `<br><span class="readers">${esc(LB.readersLabel(readers, calDay === today))}</span>` : ""}</span>
+    const colorCss = cssColor(programColor(p));
+    html += `<section class="card day-card" style="border-left-color:${colorCss}">
+      <span class="prog-pill" style="background:${colorCss}26;color:${colorCss}">${p.shared ? esc(LB.normalizeSharedSymbol(p.sharedSymbol)) + " " : "● "}${esc(p.name.toUpperCase())}</span>
+      ${together ? `<span class="muted small bold"> ${esc(LB.normalizeSharedSymbol(p.sharedSymbol))} ${esc(LB.togetherLabel(p.sharedSymbol, false))}</span>` : mine ? `<span class="muted small bold"> ✓ lido</span>` : ""}
+      <div class="row" style="margin-top:8px">
+      <span class="grow"><span class="bold" style="font-size:17px">${inRange ? esc(LB.readingFor(segs, calDay)) : ""}</span><br>
+      ${readers.length ? `<span class="readers">${esc(LB.readersLabel(readers, calDay === today))}</span>` : ""}</span>
       ${inRange ? `<button class="circle small" data-action="read" data-id="${esc(p.cloudId)}" data-date="${calDay}" aria-label="Abrir leitura">📖</button>
       ${p.shared ? `<button class="mark-circle" style="width:40px;height:40px;background:${together ? cssColor(programColor(p)) : "transparent"};border-color:${cssColor(programColor(p))};color:${together ? "#fff" : cssColor(programColor(p))}" data-action="mark-together" data-id="${esc(p.cloudId)}" data-date="${calDay}">${together ? "✓" : esc(LB.normalizeSharedSymbol(p.sharedSymbol))}</button>` : ""}
       <button class="mark-circle ${mine ? "done" : ""}" style="width:40px;height:40px" data-action="mark" data-id="${esc(p.cloudId)}" data-date="${calDay}">${mine ? "✓" : ""}</button>` : ""}
@@ -1427,20 +1430,61 @@ function achievementsHtml() {
       <span class="ach-short">${esc(a.shortDesc)}</span></button>`;
   }
   if (section !== null) html += `</div>`;
-  html += `<section class="card"><p class="bold" style="margin-top:0">📜 Registro de leituras completas</p>
-    <p class="muted small">Cada vez que você terminou a Bíblia, com início e fim. As leituras antigas contam nas conquistas.</p>`;
-  readings.forEach((r, i) => {
-    html += `<div class="row" style="margin:8px 0"><span class="grow">✓ <span class="bold">${esc(r.title)}</span><br>
-      <span class="muted small">${esc(r.start || "?")} → ${esc(r.end || "?")}</span></span>
-      <button class="btn danger small" data-action="reading-delete" data-index="${i}">Excluir</button></div>`;
-  });
-  const today = LB.todayLocal();
-  html += `<p class="bold" style="margin:16px 0 0">Nova leitura completa</p>
-    <label class="flabel">Início</label>
-    <input class="field" type="date" id="reg-start" value="${today}">
-    <label class="flabel">Término (sugerido: um ano depois do início)</label>
-    <input class="field" type="date" id="reg-end" value="${LB.suggestedReadingEnd(today)}">
-    <div style="margin-top:14px"><button class="btn small" data-action="reading-add">＋ Registrar leitura</button></div></section>`;
+  /* Registro em quadradinhos de 3 colunas com borda (prévia
+     aprovada): cabeçalho com resumo, mais recente primeiro,
+     número em círculo, datas, selinho de duração, 🗑 discreto e
+     quadradinho tracejado ＋ que abre o formulário. Cores de
+     acordo com o tema (--purple/--deep/--soft no CSS). */
+  let firstYear = 0, totalDuration = 0, dated = 0;
+  for (const r of readings) {
+    const startIso = LB.parseReadingDate(r.start);
+    if (startIso) {
+      const y = Number(startIso.slice(0, 4));
+      if (!firstYear || y < firstYear) firstYear = y;
+    }
+    const days = LB.readingDurationDays(r.start, r.end);
+    if (days > 0) { totalDuration += days; dated++; }
+  }
+  let average = "—";
+  if (dated > 0) {
+    const avg = Math.round(totalDuration / dated);
+    average = (avg >= 330 && avg <= 400) ? "~1 ano" : avg + " dias";
+  }
+  html += `<section class="card"><div class="reg-head">
+    <p class="bold" style="margin:0;font-size:16px">📜 Leituras completas</p>
+    <p class="sub" style="margin:4px 0 0">Cada vez que você terminou a Bíblia, com início e fim. As leituras antigas contam nas conquistas.</p>
+    <div class="reg-stats">
+      <div class="reg-stat"><b>${readings.length}</b><small>${readings.length === 1 ? "leitura" : "leituras"}</small></div>
+      <div class="reg-stat"><b>${firstYear || "—"}</b><small>desde</small></div>
+      <div class="reg-stat"><b>${average}</b><small>cada uma</small></div>
+    </div></div><div class="reg-grid">`;
+  for (let k = readings.length - 1; k >= 0; k--) {
+    const r = readings[k];
+    const m = String(r.title || "").match(/nº\s*(\d+)/);
+    const number = m ? m[1] : String(k + 1);
+    const days = LB.readingDurationDays(r.start, r.end);
+    html += `<div class="reg-tile">
+      <button class="reg-trash" data-action="reading-delete" data-index="${k}"
+        aria-label="Excluir leitura nº ${number}">🗑</button>
+      <span class="reg-num">${number}</span>
+      <span class="reg-name">Leitura nº ${number}</span>
+      <span class="reg-dates">${esc(r.start || "?")}<br>→ ${esc(r.end || "?")}</span>
+      ${days > 0 ? `<span class="reg-dur">${days} ${days === 1 ? "dia" : "dias"}</span>` : ""}
+    </div>`;
+  }
+  html += `<button class="reg-tile reg-new" data-action="reading-new">
+      <span class="plus">＋</span><span>Nova leitura</span>
+      <small>início → término<br>1 ano sugerido</small></button></div>`;
+  if (readingFormOpen) {
+    const today = LB.todayLocal();
+    html += `<p class="bold" style="margin:16px 0 0">Nova leitura completa</p>
+      <label class="flabel">Início</label>
+      <input class="field" type="date" id="reg-start" value="${today}">
+      <label class="flabel">Término (sugerido: um ano depois do início)</label>
+      <input class="field" type="date" id="reg-end" value="${LB.suggestedReadingEnd(today)}">
+      <div style="margin-top:14px"><button class="btn small" data-action="reading-add">＋ Registrar leitura</button></div>`;
+  }
+  html += `</section>`;
   return html;
 }
 const SETTINGS_SUBS = [
@@ -1462,6 +1506,14 @@ function programProgressPercent(p) {
   let done = 0;
   for (let i = 0; i < total; i++) if (marks.has(LB.addDays(start, i))) done++;
   return Math.min(100, Math.round(done * 100 / total));
+}
+function programDaysLeft(p) {
+  const segs = segmentsOf(p), total = LB.totalDaysOf(segs);
+  if (!total) return 0;
+  const marks = allMarks(p), start = LB.startDateOf(segs);
+  let done = 0;
+  for (let i = 0; i < total; i++) if (marks.has(LB.addDays(start, i))) done++;
+  return Math.max(0, total - done);
 }
 function programTypeLabel(p) {
   const base = (p.startChapter || 0) > 0 ? "A partir de um livro" : "Bíblia inteira";
@@ -1505,25 +1557,29 @@ function settingsHtml() {
   } else {
     const p = openProgram, color = programColor(p), stroke = programStroke(p);
     const owner = p.ownerUid === user.uid;
-    programs = `<div style="background:${cssColor(color)};color:#fff;border-radius:16px;padding:14px">
-        <div class="bold" style="font-size:19px">${p.shared ? esc(LB.normalizeSharedSymbol(p.sharedSymbol)) + " " : ""}${esc(p.name)}</div>
-        <div class="small">${esc(programTypeLabel(p))} · ${programProgressPercent(p)}% concluído</div></div>
-      <div class="muted small" style="margin-top:10px">${p.shared ? "Compartilhado " + esc(LB.normalizeSharedSymbol(p.sharedSymbol)) : "Pessoal"}${owner ? "" : " · criado por " + esc(memberName(p, p.ownerUid))}</div>
-      <label class="flabel">Cor</label><div class="swatches">
+    const pct = programProgressPercent(p), left = programDaysLeft(p);
+    /* Tela do programa harmoniosa: nome/tipo só no cabeçalho na
+       cor do programa, com progresso, % e dias que faltam e a
+       engrenagem dentro dele; cada assunto em cartão próprio;
+       excluir discreto no fim. */
+    programs = `<div class="prog-hero" style="background:linear-gradient(135deg,${cssColor(color)},${cssColor(color)})">
+        <div class="row"><span class="grow bold" style="font-size:19px">${p.shared ? esc(LB.normalizeSharedSymbol(p.sharedSymbol)) + " " : ""}${esc(p.name)}</span>
+        ${owner ? `<button class="prog-icon" data-action="config" data-id="${esc(p.cloudId)}" aria-label="Configurar programa">⚙️</button>` : ""}</div>
+        <div class="small" style="opacity:.92">${esc(programTypeLabel(p))}${owner ? "" : " · criado por " + esc(memberName(p, p.ownerUid))}</div>
+        <div class="bar"><i style="width:${pct}%"></i></div>
+        <div class="small bold">${pct}% concluído${left === 0 ? " · programa concluído ✓" : " · faltam " + left + (left === 1 ? " dia" : " dias")}</div></div>
+      <section class="card"><label class="flabel" style="margin-top:0">Cor do programa</label><div class="swatches">
         ${PALETTE.map((c, i) => `<button class="swatch ${c === color ? "sel" : ""}" style="background:${cssColor(c)}" data-action="color" data-id="${esc(p.cloudId)}" data-color="${c}" aria-label="${PALETTE_NAMES[i]}">${c === color ? "✓" : ""}</button>`).join("")}
-      </div>
-      <label class="flabel">Traço no calendário</label><div class="row">
+      </div></section>
+      <section class="card"><label class="flabel" style="margin-top:0">Traço no calendário</label><div class="row">
         ${STROKES.map((st, i) => `<button class="stroke-opt ${i === stroke ? "sel" : ""}" data-action="stroke" data-id="${esc(p.cloudId)}" data-stroke="${i}" aria-label="${st}">${["⠿", "━", "〰", "⬤"][i]}</button>`).join("")}
-      </div>
-      ${p.shared && owner ? `<label class="flabel">Símbolo do compartilhado</label><div class="row">
+      </div></section>
+      ${p.shared && owner ? `<section class="card"><label class="flabel" style="margin-top:0">Símbolo do compartilhado</label><div class="row">
         ${LB.SHARED_SYMBOLS.map(sym => `<button class="circle ${LB.normalizeSharedSymbol(p.sharedSymbol) === sym ? "on" : ""}" style="${LB.normalizeSharedSymbol(p.sharedSymbol) === sym ? "background:" + cssColor(color) : ""}" data-action="symbol" data-id="${esc(p.cloudId)}" data-symbol="${sym}">${sym}</button>`).join("")}
-      </div>` : ""}
-      <div class="row" style="flex-wrap:wrap;margin-top:16px">
-        ${owner ? `<button class="btn sec small" data-action="config" data-id="${esc(p.cloudId)}">⚙️ Configurar</button>` : ""}
-        ${p.shared && owner ? `<button class="btn sec small" data-action="invite" data-id="${esc(p.cloudId)}">Gerar código de convite</button>` : ""}
-        ${owner ? `<button class="btn danger small" data-action="delete-program" data-id="${esc(p.cloudId)}">Excluir programa</button>`
-                : `<button class="btn danger small" data-action="leave-program" data-id="${esc(p.cloudId)}">Sair deste programa</button>`}
-      </div>`;
+      </div>
+      <div style="margin-top:14px"><button class="btn sec small" data-action="invite" data-id="${esc(p.cloudId)}">Gerar código de convite</button></div></section>` : ""}
+      ${owner ? `<button class="delete-quiet" data-action="delete-program" data-id="${esc(p.cloudId)}">Excluir programa</button>`
+              : `<button class="delete-quiet" data-action="leave-program" data-id="${esc(p.cloudId)}">Sair deste programa</button>`}`;
   }
   const about = `<p class="muted">Mesmos programas e marcações do aplicativo Android, sincronizando pela sua conta Google.
      O texto da Bíblia fica guardado neste aparelho depois da primeira preparação.
@@ -1539,7 +1595,8 @@ function settingsHtml() {
     return `<div style="margin:4px 0 10px"><button class="btn sec small"
         data-action="settings-back">← ${inProgram ? "Programas" : "Ajustes"}</button></div>`
       + (inProgram ? "" : header(title, settingsSubtitle(settingsSub)))
-      + `<section class="card">${bodies[settingsSub]}</section>`;
+      + (inProgram ? bodies[settingsSub]
+                   : `<section class="card">${bodies[settingsSub]}</section>`);
   }
   settingsSub = null; settingsProgram = null;
   let html = header("Ajustes", "Conta e programas ⚙️");
@@ -1993,6 +2050,9 @@ document.addEventListener("click", async e => {
         await leaveProgram(p); toast("Você saiu do programa.");
       }
     }
+    else if (action === "reading-new") {
+      readingFormOpen = !readingFormOpen; render();
+    }
     else if (action === "reading-add") {
       const startIso = $("#reg-start").value, endIso = $("#reg-end").value;
       if (startIso && endIso && endIso < startIso) {
@@ -2003,12 +2063,16 @@ document.addEventListener("click", async e => {
       list.push({ title: "Leitura completa nº " + (list.length + 1),
         start: LB.formatReadingDate(startIso),
         end: LB.formatReadingDate(endIso) });
+      readingFormOpen = false;
       saveCompletedReadings(list);
       toast("📚 Leitura registrada! Agora são " + list.length + " vezes a Bíblia inteira.");
     }
     else if (action === "reading-delete") {
       const list = completedReadings();
-      list.splice(Number(el.dataset.index), 1);
+      const idx = Number(el.dataset.index);
+      const title = (list[idx] && list[idx].title) || "esta leitura";
+      if (!confirm("Excluir " + title + "?\n\nEla sai do registro e das conquistas. Não tem como desfazer.")) return;
+      list.splice(idx, 1);
       saveCompletedReadings(list);
     }
     else if (action === "quick") { quick = { stage: "book", book: -1, chapter: 0, verse: 0, verseEnd: 0, query: "" }; go("quick"); ensureBible(); }

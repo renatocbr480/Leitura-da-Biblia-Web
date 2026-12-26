@@ -1,12 +1,12 @@
 "use strict";
 /* Shell offline: a página abre sem internet (dados em cache no
    navegador + Bíblia indexada). Sincronização precisa de internet.
-   Os scripts versionados (?v=10) e os do Firebase entram no cache já
+   Os scripts versionados (?v=11) e os do Firebase entram no cache já
    na instalação — sem isso, abrir offline depois da primeira visita
-   caía em branco porque o index pede app.js?v=10 e o cache só tinha
+   caía em branco porque o index pede app.js?v=11 e o cache só tinha
    app.js sem versão, e o login nem carregava. */
-const CACHE = "leitura-biblia-web-v11";
-const SHELL = ["./", "./index.html", "./app.js?v=10", "./logic.js?v=10",
+const CACHE = "leitura-biblia-web-v12";
+const SHELL = ["./", "./index.html", "./app.js?v=11", "./logic.js?v=11",
   "./manifest.webmanifest", "./icon.svg",
   "https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js",
   "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js",
