@@ -104,10 +104,25 @@ label.flabel{display:block;font-size:13px;font-weight:750;color:var(--muted);mar
 .cal-day .dot{width:7px;height:7px;border-radius:50%}
 .cal-day .cmt{position:absolute;top:1px;right:3px;font-size:9px}
 .cal-wd{text-align:center;font-size:11px;font-weight:800;color:var(--muted);padding:4px 0}
-/* conquistas */
-.ach{display:flex;gap:12px;align-items:center}
-.medal{width:42px;height:42px;flex:none;border-radius:14px;background:#fff4d6;display:flex;align-items:center;justify-content:center;font-size:21px}
-.ach.locked{opacity:.6}.ach.locked .medal{background:var(--soft)}
+/* conquistas: quadradinhos em 3 colunas */
+.ach-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.ach-tile{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:12px 6px;min-height:118px;display:flex;flex-direction:column;align-items:center;gap:5px;text-align:center;box-shadow:0 4px 18px #1e1b3a14}
+.ach-tile .medal{width:46px;height:46px;border-radius:50%;background:#fff4d6;display:flex;align-items:center;justify-content:center;font-size:26px}
+.ach-tile.locked{opacity:.55}.ach-tile.locked .medal{background:var(--soft)}
+.ach-tile.fresh{outline:2px solid var(--gold)}
+.ach-tile.fresh .medal{animation:ach-pulse .9s ease-in-out 2}
+.ach-name{font-weight:750;font-size:12.5px;line-height:1.15}
+.ach-short{font-size:10.5px;color:var(--muted);line-height:1.2}
+@keyframes ach-pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.18) rotate(6deg)}}
+/* banner dourado de conquista, persistente sobre o menu */
+.ach-banner{position:fixed;left:10px;right:10px;bottom:calc(84px + env(safe-area-inset-bottom));max-width:660px;margin:auto;background:linear-gradient(90deg,#fff7db,#ffe9a8);border:1.5px solid var(--gold);border-radius:18px;padding:10px 12px;z-index:40;box-shadow:0 8px 24px #92400e33;color:#451a03;animation:ach-up .38s ease-out}
+.ach-banner-top{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:800;color:#92400e}
+.ach-banner-top span:first-child{flex:1}
+.ach-banner-x{font-size:17px;font-weight:800;color:#92400e;padding:2px 6px}
+.ach-banner-main{display:flex;align-items:center;gap:12px;margin-top:4px}
+.ach-banner-medal{width:56px;height:56px;flex:none;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;font-size:34px;animation:ach-pulse .9s ease-in-out 2}
+.ach-banner-see{background:var(--gold);color:#451a03;flex:none}
+@keyframes ach-up{from{opacity:0;transform:translateY(36px)}to{opacity:1;transform:none}}
 /* ajustes */
 .group-head{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:2px 0}
 .group-head .t{font-weight:800;font-size:17px}
@@ -153,7 +168,7 @@ dialog h3{margin:0 0 6px;font-size:19px}
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-<script src="logic.js?v=8"></script>
-<script src="app.js?v=8"></script>
+<script src="logic.js?v=9"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>

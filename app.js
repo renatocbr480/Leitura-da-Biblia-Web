@@ -55,7 +55,7 @@ let readingCtx = null;        // {cloudId,date,origin}
 let scheduleCtx = null;       // {cloudId}
 let calMonth = null;          // "yyyy-mm"
 let calDay = LB.todayLocal();
-let openGroup = -1;
+let settingsSub = null;   // subconfiguração aberta (null = lista dos Ajustes)
 let bible = null;             // {books:[{chapters:[[versos]]}]}
 let bibleState = "idle";      // idle|loading|ready|error
 let bibleProgress = "";
@@ -65,7 +65,7 @@ const commentDrafts = {};
 function emptyState() {
   return { programs: [], marks: {}, comments: {}, userDoc: null,
     watermarks: {}, pending: [], pendingLeave: [], lastSync: 0, settings: {}, fontSize: 18,
-    opSeq: 0 };
+    opSeq: 0, achSeen: null, achPending: [], achAutoRegistered: [] };
 }
 function stateKey(uid) { return "lb-web-state-" + uid; }
 function loadState(uid) {
@@ -1299,87 +1299,162 @@ function completedReadings() {
     return { title: p[0] || "Leitura completa", start: p[1] || "", end: p[2] || "" };
   });
 }
-function saveCompletedReadings(list) {
+function saveCompletedReadings(list, skipRender) {
   const prev = userPrev();
   state.userDoc = Object.assign({}, state.userDoc, {
     completedReadings: list.map(r => [r.title, r.start, r.end].join("|")).join("\n") });
-  pushUserDoc(prev); render();
+  pushUserDoc(prev); if (!skipRender) render();
+}
+function achievementStats() {
+  const union = new Set();
+  let markedSum = 0;
+  for (const p of state.programs) {
+    const marks = allMarks(p);
+    markedSum += marks.size;
+    for (const d of marks) union.add(d);
+  }
+  const firstMarks = state.programs.length
+    ? allMarks(state.programs[0]) : new Set();
+  let sharedCompleted = false;
+  for (const p of state.programs) {
+    if (!p.shared || (p.startChapter || 0) !== 0) continue;
+    const segs = segmentsOf(p), total = LB.totalDaysOf(segs);
+    const marks = allMarks(p);
+    let done = 0;
+    for (let i = 0; i < total; i++) {
+      if (marks.has(LB.addDays(LB.startDateOf(segs), i))) done++;
+    }
+    if (total > 0 && done >= total) sharedCompleted = true;
+  }
+  return LB.achievementsCompute({ markDays: union, markedDaysSum: markedSum,
+    firstProgramMarkDays: firstMarks, readings: completedReadings(),
+    sharedProgramCompleted: sharedCompleted, today: LB.todayLocal() });
+}
+let checkingAchievements = false;
+function checkAchievements() {
+  if (checkingAchievements || !user || !state) return;
+  checkingAchievements = true;
+  try {
+    /* Programa terminado registra a leitura completa sozinho,
+       sem duplicar registro manual equivalente; uma vez por
+       programa/período, mesmo se excluir depois. */
+    const readings = completedReadings();
+    if (!Array.isArray(state.achAutoRegistered)) state.achAutoRegistered = [];
+    let readingsChanged = false;
+    for (const p of state.programs) {
+      if ((p.startChapter || 0) !== 0) continue;
+      const segs = segmentsOf(p), total = LB.totalDaysOf(segs);
+      const start = LB.startDateOf(segs), end = LB.endDateOf(segs);
+      const marks = allMarks(p);
+      let done = 0;
+      for (let i = 0; i < total; i++) {
+        if (marks.has(LB.addDays(start, i))) done++;
+      }
+      if (total <= 0 || done < total) continue;
+      const key = p.cloudId + "@" + start + "@" + end;
+      if (state.achAutoRegistered.includes(key)) continue;
+      state.achAutoRegistered.push(key);
+      if (LB.readingAlreadyRegistered(readings, start, end)) continue;
+      readings.push({ title: "Leitura completa nº " + (readings.length + 1),
+        start: LB.formatReadingDate(start), end: LB.formatReadingDate(end) });
+      readingsChanged = true;
+    }
+    if (readingsChanged) saveCompletedReadings(readings, true);
+    const stats = achievementStats();
+    if (!Array.isArray(state.achPending)) state.achPending = [];
+    if (!Array.isArray(state.achSeen)) {
+      const seen = [...stats.legacyUnlockedIds];
+      const fresh = LB.newlyUnlocked(stats.items, new Set(seen),
+        state.achPending);
+      state.achPending.push(...fresh);
+      state.achSeen = seen.concat(fresh);
+      saveState();
+    } else {
+      const fresh = LB.newlyUnlocked(stats.items,
+        new Set(state.achSeen), state.achPending);
+      if (fresh.length) {
+        state.achPending.push(...fresh);
+        state.achSeen.push(...fresh);
+        saveState();
+      }
+    }
+  } catch (e) { /* conquista nunca derruba a tela */ }
+  checkingAchievements = false;
+}
+function achievementBannerHtml() {
+  if (!state || !Array.isArray(state.achPending)
+      || !state.achPending.length) return "";
+  const stats = achievementStats();
+  const item = stats.items.find(i => i.id === state.achPending[0]);
+  if (!item) return "";
+  return `<div class="ach-banner" role="status">
+    <div class="ach-banner-top"><span>Conquista desbloqueada!</span>
+      ${state.achPending.length > 1
+        ? `<span>1 de ${state.achPending.length}</span>` : ""}
+      <button class="ach-banner-x" data-action="ach-close"
+        aria-label="Fechar aviso de conquista">✕</button></div>
+    <div class="ach-banner-main"><span class="ach-banner-medal">🏅</span>
+      <span class="grow"><span class="bold">${esc(item.title)}</span><br>
+      <span class="small">${esc(item.desc)}</span></span>
+      <button class="btn small ach-banner-see"
+        data-action="ach-see">Ver conquistas</button></div></div>`;
 }
 function achievementsHtml() {
+  const stats = achievementStats();
   const readings = completedReadings();
-  const completed = readings.length;
-  let markedDays = 0;
-  for (const p of state.programs) markedDays += allMarks(p).size;
-  const firstMarks = state.programs.length ? allMarks(state.programs[0]) : new Set();
-  const streak = LB.currentStreak(firstMarks, LB.todayLocal());
-  const booksDone = Math.min(66, Math.floor(firstMarks.size / 12));
-  const A = (title, desc, unlocked) => ({ title, desc, unlocked });
-  const sections = [
-    ["Sequência de dias", [
-      A("Início humilde", "Você leu a Bíblia por 3 dias consecutivos!", streak >= 3),
-      A("Começo nobre", "Você leu a Bíblia por 7 dias consecutivos!", streak >= 7),
-      A("No caminho", "Você leu a Bíblia por duas semanas consecutivas!", streak >= 14),
-      A("Leitor lunar", "Você leu a Bíblia por 30 dias consecutivos!", streak >= 30),
-      A("Estudo épico", "Você leu a Bíblia durante 90 dias seguidos!", streak >= 90),
-      A("Ótimo estudante", "Você estudou a Bíblia durante 180 dias seguidos!", streak >= 180),
-      A("Mestre da leitura", "Você leu a Bíblia todos os dias durante um ano!", streak >= 365),
-      A("Campeão da leitura", "Você leu a Bíblia diariamente sem parar durante 2 anos!", streak >= 730)]],
-    ["Livros terminados", [
-      A("Um livro", "Você leu todos os capítulos de 1 livro!", booksDone >= 1),
-      A("Cinco livros", "Você leu todos os capítulos de 5 livros!", booksDone >= 5),
-      A("Dez livros", "Você leu todos os capítulos de 10 livros!", booksDone >= 10),
-      A("Vinte livros", "Você leu todos os capítulos de 20 livros!", booksDone >= 20),
-      A("Trinta livros", "Você leu todos os capítulos de 30 livros!", booksDone >= 30)]],
-    ["Grupos de livros", [
-      A("Amigo por correspondência", "Você leu todas as cartas de Paulo!", completed >= 1),
-      A("Poeta", "Você leu todos os livros poéticos!", completed >= 1),
-      A("Realeza", "Você terminou a leitura dos livros: Samuel, Reis e Crônicas.", completed >= 1),
-      A("Profetas menores", "Você terminou a leitura de todos os profetas menores!", completed >= 1),
-      A("Evangelista", "Você estudou profundamente todos os quatro evangelhos!", completed >= 1),
-      A("Erudito hebraico", "Você leu todas as Escrituras Hebraico-Aramaicas!", completed >= 1),
-      A("Erudito grego", "Você leu todas as Escrituras Gregas Cristãs!", completed >= 1)]],
-    ["Bíblia inteira", [
-      A("Estudante diligente", "Você leu a Bíblia inteira!", completed >= 1),
-      A("Mestre da Bíblia", "Você leu a Bíblia inteira em um ano!", completed >= 1),
-      A("10 vezes a Bíblia", "Você leu a Bíblia inteira 10 vezes! 🎉", completed >= 10),
-      A("20 vezes a Bíblia", "Você leu a Bíblia inteira 20 vezes!", completed >= 20),
-      A("30 vezes a Bíblia", "Você leu a Bíblia inteira 30 vezes!", completed >= 30),
-      A("40 vezes a Bíblia", "Você leu a Bíblia inteira 40 vezes!", completed >= 40)]],
-    ["Total de dias de leitura", [
-      A("Ótima conquista!", "Que grande conquista! Você já leu por 30 dias!", markedDays >= 30),
-      A("Campeão da leitura", "Continue assim! Você já leu por 100 dias!", markedDays >= 100),
-      A("Herói espiritual", "Você é um herói! 500 dias de leitura da Bíblia!", markedDays >= 500),
-      A("Fé invencível", "Você alcançou 1000 dias em sua leitura da Bíblia!", markedDays >= 1000),
-      A("Fenômeno espiritual", "Você é um fenômeno espiritual! 5000 dias de leitura da Bíblia!", markedDays >= 5000)]]];
   let html = header("Conquistas", "Sua história de leitura, celebrada 🏅");
-  html += `<section class="card"><p class="bold" style="font-size:17px;margin:0">📚 Bíblia lida por completo: ${completed} ${completed === 1 ? "vez" : "vezes"}</p>
-    <p class="muted" style="margin:6px 0 0">Dias de leitura: ${markedDays} · Sequência atual: ${streak} dias</p></section>`;
-  for (const [title, items] of sections) {
-    html += `<h2 class="sec">${esc(title)}</h2>`;
-    for (const a of items) html += `<section class="card ach ${a.unlocked ? "" : "locked"}" style="padding:12px 14px;margin:8px 0">
+  html += `<section class="card"><p class="bold" style="font-size:17px;margin:0">📚 Bíblia lida por completo: ${stats.completed} ${stats.completed === 1 ? "vez" : "vezes"}</p>
+    <p class="muted" style="margin:6px 0 0">Dias de leitura: ${stats.totalDays} · Sequência atual: ${stats.currentStreak} dias</p>
+    ${stats.bestStreak > stats.currentStreak
+      ? `<p class="muted small" style="margin:4px 0 0">Melhor sequência: ${stats.bestStreak} dias</p>` : ""}
+    ${stats.firstReadingDate
+      ? `<p class="muted small" style="margin:4px 0 0">Contando desde a primeira leitura registrada, em ${esc(LB.formatReadingDate(stats.firstReadingDate))}.</p>` : ""}
+    </section>`;
+  let section = null;
+  for (const a of stats.items) {
+    if (a.section !== section) {
+      if (section !== null) html += `</div>`;
+      section = a.section;
+      html += `<h2 class="sec">${esc(section)}</h2><div class="ach-grid">`;
+    }
+    const pending = Array.isArray(state.achPending)
+      && state.achPending.includes(a.id);
+    html += `<button class="ach-tile ${a.unlocked ? "" : "locked"} ${pending ? "fresh" : ""}"
+        data-action="ach-tile" data-id="${esc(a.id)}">
       <span class="medal">${a.unlocked ? "🏅" : "⚪"}</span>
-      <span><span class="bold">${esc(a.title)}</span><br><span class="muted small">${esc(a.desc)}</span></span></section>`;
+      <span class="ach-name">${esc(a.title)}</span>
+      <span class="ach-short">${esc(a.shortDesc)}</span></button>`;
   }
-  html += `<section class="card"><p class="bold" style="margin-top:0">📜 Registro de leituras completas</p>`;
+  if (section !== null) html += `</div>`;
+  html += `<section class="card"><p class="bold" style="margin-top:0">📜 Registro de leituras completas</p>
+    <p class="muted small">Cada vez que você terminou a Bíblia, com início e fim. As leituras antigas contam nas conquistas.</p>`;
   readings.forEach((r, i) => {
-    html += `<div class="row" style="margin:8px 0"><span class="grow">✓ ${esc(r.title)}<br>
+    html += `<div class="row" style="margin:8px 0"><span class="grow">✓ <span class="bold">${esc(r.title)}</span><br>
       <span class="muted small">${esc(r.start || "?")} → ${esc(r.end || "?")}</span></span>
       <button class="btn danger small" data-action="reading-delete" data-index="${i}">Excluir</button></div>`;
   });
-  html += `<label class="flabel">Data de início</label><input class="field" id="reg-start" placeholder="11/01/2025">
-    <label class="flabel">Data de término</label><input class="field" id="reg-end" placeholder="10/01/2026">
+  const today = LB.todayLocal();
+  html += `<p class="bold" style="margin:16px 0 0">Nova leitura completa</p>
+    <label class="flabel">Início</label>
+    <input class="field" type="date" id="reg-start" value="${today}">
+    <label class="flabel">Término (sugerido: um ano depois do início)</label>
+    <input class="field" type="date" id="reg-end" value="${LB.suggestedReadingEnd(today)}">
     <div style="margin-top:14px"><button class="btn small" data-action="reading-add">＋ Registrar leitura</button></div></section>`;
   return html;
 }
-function groupHtml(index, title, sub, body) {
-  const open = openGroup === index;
-  return `<section class="card"><button class="group-head" data-action="group" data-index="${index}">
-    <span class="grow"><span class="t">${esc(title)}</span><br><span class="s">${esc(sub)}</span></span>
-    <span style="font-size:20px" class="muted">${open ? "▾" : "▸"}</span></button>
-    ${open ? `<div style="margin-top:14px">${body}</div>` : ""}</section>`;
+const SETTINGS_SUBS = [
+  ["conta", "👤 Conta e sincronização"],
+  ["programas", "📚 Programas de Leitura"],
+  ["sobre", "ℹ️ Sobre"],
+];
+function settingsSubtitle(id) {
+  if (id === "conta") return "Conectado · sincronização e código de convite";
+  if (id === "programas") return state.programs.length
+    ? state.programs.length + " programa(s) · cor, traço e opções"
+    : "Nenhum programa ainda";
+  return "Versão web para iPhone e navegador";
 }
 function settingsHtml() {
-  let html = header("Ajustes", "Conta e programas ⚙️");
   const last = state.lastSync ? new Date(state.lastSync).toLocaleString("pt-BR") : "ainda não";
   const account = `<div class="row">${user.photo ? `<img class="avatar" style="margin:0;width:44px;height:44px" src="${esc(user.photo)}" alt="">` : ""}
     <span class="grow"><span class="bold">${esc(user.name || "")}</span><br><span class="muted small">${esc(user.email || "")}</span></span></div>
@@ -1388,7 +1463,6 @@ function settingsHtml() {
       <button class="btn sec small" data-action="sync">Sincronizar agora</button>
       <button class="btn sec small" data-action="join">Entrar com código</button>
       <button class="btn danger small" data-action="signout">Sair da conta</button></div>`;
-  html += groupHtml(0, "👤 Conta e sincronização", "Conectado · sincronização e código de convite", account);
   let programs = `<div class="row"><span class="grow bold">📚 ${state.programs.length} ${state.programs.length === 1 ? "programa" : "programas"}</span>
     <button class="btn small" data-action="new-program">＋ Novo programa</button></div>`;
   for (const p of state.programs) {
@@ -1413,14 +1487,30 @@ function settingsHtml() {
                 : `<button class="btn danger small" data-action="leave-program" data-id="${esc(p.cloudId)}">Sair deste programa</button>`}
       </div></div>`;
   }
-  html += groupHtml(1, "📚 Programas de Leitura",
-    state.programs.length ? state.programs.length + " programa(s) · cor, traço e opções" : "Nenhum programa ainda", programs);
-  html += groupHtml(2, "ℹ️ Sobre",
-    "Versão web para iPhone e navegador",
-    `<p class="muted">Mesmos programas e marcações do aplicativo Android, sincronizando pela sua conta Google.
+  const about = `<p class="muted">Mesmos programas e marcações do aplicativo Android, sincronizando pela sua conta Google.
      O texto da Bíblia fica guardado neste aparelho depois da primeira preparação.
      Widget, lembrete e aviso do amigo são só do aplicativo Android.</p>
-     <button class="btn sec small" data-action="bible-redownload">Baixar a Bíblia de novo</button>`);
+     <button class="btn sec small" data-action="bible-redownload">Baixar a Bíblia de novo</button>`;
+  const bodies = { conta: account, programas: programs, sobre: about };
+  /* Ajustes em lista + sub-tela (pedido do Renato): tocar numa
+     subconfiguração abre uma tela só dela, com voltar pra lista;
+     nada de expandir acordeão na mesma tela. */
+  if (settingsSub && bodies[settingsSub]) {
+    const title = SETTINGS_SUBS.find(([id]) => id === settingsSub)[1];
+    return `<div style="margin:4px 0 10px"><button class="btn sec small"
+        data-action="settings-back">← Ajustes</button></div>`
+      + header(title, settingsSubtitle(settingsSub))
+      + `<section class="card">${bodies[settingsSub]}</section>`;
+  }
+  settingsSub = null;
+  let html = header("Ajustes", "Conta e programas ⚙️");
+  for (const [id, title] of SETTINGS_SUBS) {
+    html += `<section class="card" style="padding:6px 16px">
+      <button class="group-head" data-action="settings-sub" data-id="${id}">
+      <span class="grow"><span class="t">${esc(title)}</span><br>
+      <span class="s">${esc(settingsSubtitle(id))}</span></span>
+      <span style="font-size:26px" class="muted">›</span></button></section>`;
+  }
   return html;
 }
 /* Bíblia Rápida enxuta: buscar livro/capítulo/versículo */
@@ -1487,12 +1577,14 @@ function loginHtml() {
 function render() {
   const app = $("#app");
   if (!user) { app.innerHTML = loginHtml(); return; }
+  checkAchievements();
   const keepScroll = screen === "schedule" && render._schedScrolled ? window.scrollY : null;
   const views = { home: homeHtml, calendar: calendarHtml, achievements: achievementsHtml,
     settings: settingsHtml, reading: readingHtml, schedule: scheduleHtml, quick: quickHtml };
   const navScreen = ["home", "calendar", "achievements", "settings"].includes(screen) ? screen
     : screen === "schedule" || screen === "reading" ? "home" : screen;
   app.innerHTML = (views[screen] || homeHtml)()
+    + achievementBannerHtml()
     + `<nav class="bottom">${NAV.map(([id, ic, label]) =>
       `<button class="${navScreen === id ? "on" : ""}" data-action="nav" data-screen="${id}"><span class="ic">${ic}</span>${label}</button>`).join("")}</nav>`;
   if (screen === "schedule") {
@@ -1526,6 +1618,15 @@ function render() {
     }
     const target = $("#quick-target");
     if (target) target.scrollIntoView({ block: "center" });
+  }
+  const regStart = $("#reg-start"), regEnd = $("#reg-end");
+  if (regStart && regEnd) {
+    regEnd.addEventListener("input", () => { regEnd.dataset.touched = "1"; });
+    regStart.addEventListener("change", () => {
+      if (regStart.value && !regEnd.dataset.touched) {
+        regEnd.value = LB.suggestedReadingEnd(regStart.value);
+      }
+    });
   }
   const ct = $("#comment-text");
   if (ct && readingCtx) ct.addEventListener("input", () => {
@@ -1638,7 +1739,7 @@ function readProgramForm() {
    onde veio, e só sai do site a partir da inicial. */
 let navStack = [];
 function snapshotNav() {
-  return { screen, readingCtx, scheduleCtx, calDay,
+  return { screen, readingCtx, scheduleCtx, calDay, settingsSub,
     quick: Object.assign({}, quick), scrollY: window.scrollY };
 }
 function go(next) {
@@ -1660,7 +1761,8 @@ window.addEventListener("popstate", () => {
   if (dlg && dlg.open) { dlg.close(); return; }
   const prev = navStack.pop();
   if (!prev) { screen = "home"; render(); return; }
-  screen = prev.screen; readingCtx = prev.readingCtx;
+  screen = prev.screen; settingsSub = prev.settingsSub || null;
+  readingCtx = prev.readingCtx;
   scheduleCtx = prev.scheduleCtx; calDay = prev.calDay; quick = prev.quick;
   render();
   if (screen === "schedule") {
@@ -1678,8 +1780,29 @@ document.addEventListener("click", async e => {
   try {
     if (action === "signin") await signIn();
     else if (action === "signout") { await auth.signOut(); }
-    else if (action === "nav") { if (el.dataset.screen !== "settings") openGroup = -1; go(el.dataset.screen); window.scrollTo(0, 0); }
-    else if (action === "group") { const i = Number(el.dataset.index); openGroup = openGroup === i ? -1 : i; render(); }
+    else if (action === "nav") { if (el.dataset.screen === "settings") settingsSub = null; go(el.dataset.screen); window.scrollTo(0, 0); }
+    else if (action === "settings-sub") {
+      navStack.push(snapshotNav());
+      try { history.pushState({ lb: navStack.length }, ""); } catch (e) {}
+      settingsSub = id; render(); window.scrollTo(0, 0);
+    }
+    else if (action === "settings-back") {
+      if (navStack.length) history.back();
+      else { settingsSub = null; render(); window.scrollTo(0, 0); }
+    }
+    else if (action === "ach-close" || action === "ach-see") {
+      if (Array.isArray(state.achPending)) state.achPending.shift();
+      saveState();
+      if (action === "ach-see") { go("achievements"); window.scrollTo(0, 0); }
+      else render();
+    }
+    else if (action === "ach-tile") {
+      const item = achievementStats().items.find(i => i.id === id);
+      if (item) showDialog(`<h3>${item.unlocked ? "🏅" : "⚪"} ${esc(item.title)}</h3>
+        <p>${esc(item.desc)}</p>
+        <p class="muted">${item.unlocked ? "Conquista desbloqueada ✓" : "Ainda não conquistada."}</p>
+        <div class="dlg-actions"><button class="btn small" data-action="dlg-close">Fechar</button></div>`);
+    }
     else if (action === "sync") { syncbar("Sincronizando…"); await syncNow(true); }
     else if (action === "read") { readingCtx = { cloudId: id, date }; go("reading"); window.scrollTo(0, 0); ensureBible(); }
     else if (action === "jw") openInJwLibrary(p, date);
@@ -1825,9 +1948,15 @@ document.addEventListener("click", async e => {
       }
     }
     else if (action === "reading-add") {
+      const startIso = $("#reg-start").value, endIso = $("#reg-end").value;
+      if (startIso && endIso && endIso < startIso) {
+        toast("O término está antes do início. Confira as datas.");
+        return;
+      }
       const list = completedReadings();
       list.push({ title: "Leitura completa nº " + (list.length + 1),
-        start: $("#reg-start").value.trim(), end: $("#reg-end").value.trim() });
+        start: LB.formatReadingDate(startIso),
+        end: LB.formatReadingDate(endIso) });
       saveCompletedReadings(list);
       toast("📚 Leitura registrada! Agora são " + list.length + " vezes a Bíblia inteira.");
     }

@@ -375,6 +375,138 @@ function currentStreak(marks, today) {
   while (marks.has(d)) { streak++; d = addDays(d, -1); }
   return streak;
 }
+
+/* ---------- conquistas (mesmo critério do Android v2.53) ----------
+   Sequência vale a melhor já alcançada contando todos os
+   programas; dias são a união das marcações com os períodos do
+   registro de leituras completas (desde a primeira registrada),
+   nunca menos que a conta antiga; Leitor rápido = leitura
+   completa em até 6 meses; Juntos até o fim = programa
+   compartilhado da Bíblia inteira concluído. */
+function parseReadingDate(raw) {
+  const v = String(raw || "").trim();
+  let m = v.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (m) return m[3] + "-" + m[2] + "-" + m[1];
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  return null;
+}
+function formatReadingDate(iso) {
+  if (!iso) return "";
+  const p = iso.split("-");
+  return p[2] + "/" + p[1] + "/" + p[0];
+}
+function suggestedReadingEnd(startIso) {
+  if (!startIso) return null;
+  const p = startIso.split("-").map(Number);
+  const d = new Date(Date.UTC(p[0] + 1, p[1] - 1, p[2]));
+  return fmtDate(d.getTime() - DAY);
+}
+function withinSixMonths(startIso, endIso) {
+  if (!startIso || !endIso || endIso < startIso) return false;
+  const p = startIso.split("-").map(Number);
+  const limit = fmtDate(Date.UTC(p[0], p[1] - 1 + 6, p[2]) - DAY);
+  return endIso <= limit;
+}
+function bestStreak(days) {
+  let best = 0;
+  for (const d of days) {
+    if (days.has(addDays(d, -1))) continue;
+    let run = 0, cursor = d;
+    while (days.has(cursor)) { run++; cursor = addDays(cursor, 1); }
+    if (run > best) best = run;
+  }
+  return best;
+}
+function achievementsCompute({ markDays, markedDaysSum, firstProgramMarkDays,
+    readings, sharedProgramCompleted, today }) {
+  readings = readings || [];
+  const completed = readings.length;
+  const days = new Set();
+  for (const d of markDays || []) if (d && d <= today) days.add(d);
+  let firstReadingDate = null, fastReader = false;
+  for (const r of readings) {
+    const start = parseReadingDate(r.start), end = parseReadingDate(r.end);
+    if (start && (!firstReadingDate || start < firstReadingDate)) firstReadingDate = start;
+    if (withinSixMonths(start, end)) fastReader = true;
+    if (start && end && end >= start) {
+      const capped = end > today ? today : end;
+      const span = diffDays(start, capped);
+      if (span >= 0 && span <= 20000) {
+        for (let d = start; d <= capped; d = addDays(d, 1)) days.add(d);
+      }
+    }
+  }
+  const oldTotal = Math.max(0, markedDaysSum || 0);
+  const totalDays = Math.max(oldTotal, days.size);
+  const current = currentStreak(days, today);
+  const best = Math.max(bestStreak(days), current);
+  const firstMarks = firstProgramMarkDays ? firstProgramMarkDays.size : 0;
+  const oldBooks = Math.min(66, Math.floor(firstMarks / 12));
+  const books = completed >= 1 ? 66 : oldBooks;
+  const oldStreak = currentStreak(firstProgramMarkDays || new Set(), today);
+  const items = [], legacyUnlockedIds = new Set();
+  const add = (id, section, title, desc, shortDesc, unlocked, legacy) => {
+    items.push({ id, section, title, desc, shortDesc, unlocked });
+    if (legacy) legacyUnlockedIds.add(id);
+  };
+  add("seq-3", "Sequência de dias", "Início humilde", "Você leu a Bíblia por 3 dias consecutivos!", "3 dias seguidos", best >= 3, oldStreak >= 3);
+  add("seq-7", "Sequência de dias", "Começo nobre", "Você leu a Bíblia por 7 dias consecutivos!", "7 dias seguidos", best >= 7, oldStreak >= 7);
+  add("seq-14", "Sequência de dias", "No caminho", "Você leu a Bíblia por duas semanas consecutivas!", "14 dias seguidos", best >= 14, oldStreak >= 14);
+  add("seq-30", "Sequência de dias", "Leitor lunar", "Você leu a Bíblia por 30 dias consecutivos!", "30 dias seguidos", best >= 30, oldStreak >= 30);
+  add("seq-90", "Sequência de dias", "Estudo épico", "Você leu a Bíblia durante 90 dias seguidos!", "90 dias seguidos", best >= 90, oldStreak >= 90);
+  add("seq-180", "Sequência de dias", "Ótimo estudante", "Você estudou a Bíblia durante 180 dias seguidos!", "180 dias seguidos", best >= 180, oldStreak >= 180);
+  add("seq-365", "Sequência de dias", "Mestre da leitura", "Você leu a Bíblia todos os dias durante um ano!", "1 ano todo dia", best >= 365, oldStreak >= 365);
+  add("seq-730", "Sequência de dias", "Campeão da leitura", "Você leu a Bíblia diariamente sem parar durante 2 anos!", "2 anos sem parar", best >= 730, oldStreak >= 730);
+  add("livros-1", "Livros terminados", "Um livro", "Você leu todos os capítulos de 1 livro!", "1 livro", books >= 1, oldBooks >= 1);
+  add("livros-5", "Livros terminados", "Cinco livros", "Você leu todos os capítulos de 5 livros!", "5 livros", books >= 5, oldBooks >= 5);
+  add("livros-10", "Livros terminados", "Dez livros", "Você leu todos os capítulos de 10 livros!", "10 livros", books >= 10, oldBooks >= 10);
+  add("livros-20", "Livros terminados", "Vinte livros", "Você leu todos os capítulos de 20 livros!", "20 livros", books >= 20, oldBooks >= 20);
+  add("livros-30", "Livros terminados", "Trinta livros", "Você leu todos os capítulos de 30 livros!", "30 livros", books >= 30, oldBooks >= 30);
+  for (const [id, title, desc, shortDesc] of [
+    ["grupo-paulo", "Amigo por correspondência", "Você leu todas as cartas de Paulo!", "Cartas de Paulo"],
+    ["grupo-poeticos", "Poeta", "Você leu todos os livros poéticos!", "Livros poéticos"],
+    ["grupo-realeza", "Realeza", "Você terminou a leitura dos livros: Samuel, Reis e Crônicas.", "Samuel, Reis e Crônicas"],
+    ["grupo-profetas", "Profetas menores", "Você terminou a leitura de todos os profetas menores!", "Profetas menores"],
+    ["grupo-evangelhos", "Evangelista", "Você estudou profundamente todos os quatro evangelhos!", "4 evangelhos"],
+    ["grupo-hebraico", "Erudito hebraico", "Você leu todas as Escrituras Hebraico-Aramaicas!", "Escrituras Hebraicas"],
+    ["grupo-grego", "Erudito grego", "Você leu todas as Escrituras Gregas Cristãs!", "Escrituras Gregas"]]) {
+    add(id, "Grupos de livros", title, desc, shortDesc, completed >= 1, completed >= 1);
+  }
+  add("biblia-1", "Bíblia inteira", "Estudante diligente", "Você leu a Bíblia inteira!", "Bíblia inteira", completed >= 1, completed >= 1);
+  add("biblia-ano", "Bíblia inteira", "Mestre da Bíblia", "Você leu a Bíblia inteira em um ano!", "Inteira em 1 ano", completed >= 1, completed >= 1);
+  add("biblia-rapido", "Bíblia inteira", "Leitor rápido", "Você leu a Bíblia toda em 6 meses!", "Inteira em 6 meses", fastReader, false);
+  add("biblia-juntos", "Bíblia inteira", "Juntos até o fim", "Você leu a Bíblia toda com alguém!", "Bíblia toda com alguém", !!sharedProgramCompleted, false);
+  add("biblia-10", "Bíblia inteira", "10 vezes a Bíblia", "Você leu a Bíblia inteira 10 vezes!", "10 vezes", completed >= 10, completed >= 10);
+  add("biblia-20", "Bíblia inteira", "20 vezes a Bíblia", "Você leu a Bíblia inteira 20 vezes!", "20 vezes", completed >= 20, completed >= 20);
+  add("biblia-30", "Bíblia inteira", "30 vezes a Bíblia", "Você leu a Bíblia inteira 30 vezes!", "30 vezes", completed >= 30, completed >= 30);
+  add("biblia-40", "Bíblia inteira", "40 vezes a Bíblia", "Você leu a Bíblia inteira 40 vezes!", "40 vezes", completed >= 40, completed >= 40);
+  add("dias-30", "Total de dias de leitura", "Ótima conquista!", "Que grande conquista! Você já leu por 30 dias!", "30 dias", totalDays >= 30, oldTotal >= 30);
+  add("dias-100", "Total de dias de leitura", "Campeão da leitura", "Continue assim! Você já leu por 100 dias!", "100 dias", totalDays >= 100, oldTotal >= 100);
+  add("dias-500", "Total de dias de leitura", "Herói espiritual", "Você é um herói! 500 dias de leitura da Bíblia!", "500 dias", totalDays >= 500, oldTotal >= 500);
+  add("dias-1000", "Total de dias de leitura", "Fé invencível", "Você alcançou 1000 dias em sua leitura da Bíblia!", "1.000 dias", totalDays >= 1000, oldTotal >= 1000);
+  add("dias-5000", "Total de dias de leitura", "Fenômeno espiritual", "Você é um fenômeno espiritual! 5000 dias de leitura da Bíblia!", "5.000 dias", totalDays >= 5000, oldTotal >= 5000);
+  return { completed, totalDays, currentStreak: current, bestStreak: best,
+    booksDone: books, firstReadingDate, items, legacyUnlockedIds };
+}
+function newlyUnlocked(items, seenIds, pendingIds) {
+  return items.filter(i => i.unlocked && !seenIds.has(i.id)
+    && !(pendingIds || []).includes(i.id)).map(i => i.id);
+}
+function readingAlreadyRegistered(readings, programStart, programEnd) {
+  const span = Math.max(1, diffDays(programStart, programEnd) + 1);
+  for (const r of readings || []) {
+    const start = parseReadingDate(r.start), end = parseReadingDate(r.end);
+    if (!start && !end) continue;
+    if (start === programStart || end === programEnd) return true;
+    if (start && end && end >= start) {
+      const overlap = diffDays(start > programStart ? start : programStart,
+        end < programEnd ? end : programEnd) + 1;
+      if (overlap > span / 2) return true;
+    }
+  }
+  return false;
+}
+
 const normalizeText = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 
@@ -443,6 +575,8 @@ root.LB = { BOOKS, ABBR, CHAPTERS, CHARS, VERSES, TOTAL_CHAPTERS, TOTAL_CHARS, C
   normalizeInviteCode, isPlausibleInviteCode, newInviteCode, formatInviteCode,
   SHARED_SYMBOLS, normalizeSharedSymbol, togetherLabel, joinNames, readersLabel,
   localIdFor, stripSeededCompletedReadings, currentStreak, normalizeText,
+  parseReadingDate, formatReadingDate, suggestedReadingEnd, withinSixMonths,
+  bestStreak, achievementsCompute, newlyUnlocked, readingAlreadyRegistered,
   jwCode, jwBibleParam, jwDeepLink, jwWebLink };
 if (typeof module !== "undefined" && module.exports) module.exports = root.LB;
 })(typeof window !== "undefined" ? window : globalThis);

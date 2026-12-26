@@ -1,7 +1,7 @@
-# Leitura da Bíblia — versão web
+# Leitura da Bíblia Genuss — versão web
 
 Versão de navegador (pensada para iPhone/Safari) do aplicativo Android
-**Leitura da Bíblia**. Mesma conta Google, mesmo Firebase/Firestore e
+**Leitura da Bíblia Genuss**. Mesma conta Google, mesmo Firebase/Firestore e
 mesmas regras: programas, marcações (inclusive "lido juntos"),
 comentários do dia, registro de leituras completas e convite por
 código sincronizam com o Android — marcar aqui aparece lá, e
@@ -9,7 +9,7 @@ vice-versa.
 
 ## O que tem
 
-- Início com os programas: fotos/iniciais de quem participa, TAGs
+- Início com banner roxo da marca e os programas: fotos/iniciais de quem participa, TAGs
   (% concluído, dias lidos, faltam, em dia/atrasado, ritmo ≈min/dia),
   leitura de hoje, marcar lido / lido juntos, 💭 comentário do dia e
   botão roxo do JW Library (abre a leitura do dia no aplicativo;
@@ -19,15 +19,22 @@ vice-versa.
   resumo + capítulos, pausa de 1s entre capítulos, sem números de
   versículo — mesmo formato do Android), A−/A＋.
 - Programação completa (com "marcar todos" os atrasados), calendário,
-  conquistas e registro de leituras completas.
+  conquistas em quadradinhos de 3 colunas (mesmo critério do
+  Android v2.53: melhor sequência, dias desde a primeira leitura
+  registrada, Leitor rápido, Juntos até o fim, banner dourado
+  persistente de conquista desbloqueada) e registro de leituras
+  completas com calendário e término sugerido um ano depois.
+  Ajustes em lista: cada subconfiguração abre tela própria com
+  voltar, sem acordeão.
 - Ajustes: conta/sincronização, criar/configurar programa (ritmo
   1–5 anos, começar de qualquer livro/capítulo, compartilhado),
   cor/traço/símbolo, gerar código de convite, entrar com código,
   sair do programa / excluir (dono).
 - Bíblia Rápida enxuta (botão flutuante): buscar livro/capítulo/
   versículo com sugestões, capítulo inteiro com destaque, copiar.
-- Instalável na tela de início do Safari (manifest + ícone, o mesmo
-  do Android). Abre offline depois da primeira preparação (shell em
+- Instalável na tela de início do Safari (manifest + ícone Família
+  Genuss, o mesmo do Android: Bíblia e calendário sobre cinza
+  clarinho, borda cinza escuro e selinho laranja do Genuss). Abre offline depois da primeira preparação (shell em
   cache + dados locais + Bíblia indexada); sincronizar pede internet.
 
 ## Texto da Bíblia
