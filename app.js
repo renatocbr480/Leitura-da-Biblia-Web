@@ -57,7 +57,6 @@ let calMonth = null;          // "yyyy-mm"
 let calDay = LB.todayLocal();
 let settingsSub = null;   // subconfiguração aberta (null = lista dos Ajustes)
 let settingsProgram = null; // programa aberto nos Ajustes (null = lista de programas)
-let readingFormOpen = false; // formulário de nova leitura completa (＋ do fim da linha)
 let expandedReading = -1;    // leitura com detalhes abertos na linha do tempo
 let bible = null;             // {books:[{chapters:[[versos]]}]}
 let bibleState = "idle";      // idle|loading|ready|error
@@ -1504,15 +1503,6 @@ function achievementsHtml() {
       <button class="reg-item reg-new" data-action="reading-new" style="margin-bottom:0">
         ＋ Nova leitura<small>início → término · 1 ano sugerido</small>
       </button></div></div>`;
-  if (readingFormOpen) {
-    const today = LB.todayLocal();
-    html += `<p class="bold" style="margin:16px 0 0">Nova leitura completa</p>
-      <label class="flabel">Início</label>
-      <input class="field" type="date" id="reg-start" value="${today}">
-      <label class="flabel">Término (sugerido: um ano depois do início)</label>
-      <input class="field" type="date" id="reg-end" value="${LB.suggestedReadingEnd(today)}">
-      <div style="margin-top:14px"><button class="btn small" data-action="reading-add">＋ Registrar leitura</button></div>`;
-  }
   html += `</section>`;
   return html;
 }
@@ -1800,6 +1790,60 @@ const closeDialog = () => {
     }
   }
 };
+
+/* Caixa de nova leitura (v2.57, 26/12/2026): rodinhas
+   dia/mês/ano lado a lado, término sugerido 1 ano depois. */
+function wheelsHtml(id, iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const months = ["jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez"];
+  const opts = (from, to, sel, label) => {
+    let out = "";
+    for (let v = from; v <= to; v++)
+      out += `<option value="${v}" ${v === sel ? "selected" : ""}>${label ? label(v) : v}</option>`;
+    return out;
+  };
+  const yearNow = Number(LB.todayLocal().slice(0, 4));
+  return `<div class="row" style="gap:8px">
+    <label class="grow" style="text-align:center"><span class="muted small">Dia</span>
+      <select class="field" id="${id}-day" size="5">${opts(1, 31, d)}</select></label>
+    <label class="grow" style="text-align:center"><span class="muted small">Mês</span>
+      <select class="field" id="${id}-month" size="5">${opts(1, 12, m, v => months[v - 1])}</select></label>
+    <label class="grow" style="text-align:center"><span class="muted small">Ano</span>
+      <select class="field" id="${id}-year" size="5">${opts(1950, yearNow + 5, y)}</select></label>
+  </div>`;
+}
+function wheelsIso(id) {
+  const y = Number($("#" + id + "-year").value);
+  const m = Number($("#" + id + "-month").value);
+  const lastDay = new Date(y, m, 0).getDate();
+  const d = Math.min(Number($("#" + id + "-day").value), lastDay);
+  return y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+}
+function setWheels(id, iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  $("#" + id + "-day").value = d;
+  $("#" + id + "-month").value = m;
+  $("#" + id + "-year").value = y;
+}
+function showNewReadingDialog() {
+  const today = LB.todayLocal();
+  showDialog(`<h3>Nova leitura completa</h3>
+    <label class="flabel">Início</label>
+    ${wheelsHtml("reg-start", today)}
+    <label class="flabel">Término (sugerido: um ano depois do início)</label>
+    ${wheelsHtml("reg-end", LB.suggestedReadingEnd(today))}
+    <div class="dlg-actions">
+      <button class="btn sec small" data-action="dlg-close">Cancelar</button>
+      <button class="btn small" data-action="reading-add">＋ Registrar leitura</button>
+    </div>`);
+  let endTouched = false;
+  for (const part of ["day", "month", "year"]) {
+    $("#reg-start-" + part).addEventListener("change", () => {
+      if (!endTouched) setWheels("reg-end", LB.suggestedReadingEnd(wheelsIso("reg-start")));
+    });
+    $("#reg-end-" + part).addEventListener("change", () => { endTouched = true; });
+  }
+}
 function programFormHtml(p) {
   const creating = !p;
   const segs = p ? segmentsOf(p) : null;
@@ -2080,7 +2124,7 @@ document.addEventListener("click", async e => {
       }
     }
     else if (action === "reading-new") {
-      readingFormOpen = !readingFormOpen; render();
+      showNewReadingDialog();
     }
     else if (action === "reading-toggle") {
       const idx = Number(el.dataset.index);
@@ -2088,7 +2132,7 @@ document.addEventListener("click", async e => {
       render();
     }
     else if (action === "reading-add") {
-      const startIso = $("#reg-start").value, endIso = $("#reg-end").value;
+      const startIso = wheelsIso("reg-start"), endIso = wheelsIso("reg-end");
       if (startIso && endIso && endIso < startIso) {
         toast("O término está antes do início. Confira as datas.");
         return;
@@ -2097,7 +2141,7 @@ document.addEventListener("click", async e => {
       list.push({ title: "Leitura completa nº " + (list.length + 1),
         start: LB.formatReadingDate(startIso),
         end: LB.formatReadingDate(endIso) });
-      readingFormOpen = false;
+      closeDialog();
       expandedReading = -1;
       saveCompletedReadings(list);
       toast("📚 Leitura registrada! Agora são " + list.length + " vezes a Bíblia inteira.");
