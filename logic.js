@@ -408,6 +408,21 @@ function readingDurationDays(startRaw, endRaw) {
   if (!start || !end || end < start) return 0;
   return Math.round((Date.parse(end) - Date.parse(start)) / DAY) + 1;
 }
+/* Duração aproximada em palavras pros detalhes da linha do
+   tempo: "cerca de 1 ano", "cerca de 1 ano e 4 meses". */
+function readingDurationApprox(days) {
+  if (!days || days <= 0) return "";
+  const months = Math.round(days / 30.4375);
+  if (months < 1) return "cerca de " + days + (days === 1 ? " dia" : " dias");
+  const years = Math.floor(months / 12), rest = months % 12;
+  let out = "cerca de ";
+  if (years > 0) {
+    out += years + (years === 1 ? " ano" : " anos");
+    if (rest > 0) out += " e ";
+  }
+  if (rest > 0) out += rest + (rest === 1 ? " mês" : " meses");
+  return out;
+}
 function withinSixMonths(startIso, endIso) {
   if (!startIso || !endIso || endIso < startIso) return false;
   const p = startIso.split("-").map(Number);
@@ -583,7 +598,7 @@ root.LB = { BOOKS, ABBR, CHAPTERS, CHARS, VERSES, TOTAL_CHAPTERS, TOTAL_CHARS, C
   SHARED_SYMBOLS, normalizeSharedSymbol, togetherLabel, joinNames, readersLabel,
   localIdFor, stripSeededCompletedReadings, currentStreak, normalizeText,
   parseReadingDate, formatReadingDate, suggestedReadingEnd, withinSixMonths,
-  readingDurationDays,
+  readingDurationDays, readingDurationApprox,
   bestStreak, achievementsCompute, newlyUnlocked, readingAlreadyRegistered,
   jwCode, jwBibleParam, jwDeepLink, jwWebLink };
 if (typeof module !== "undefined" && module.exports) module.exports = root.LB;

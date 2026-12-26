@@ -57,7 +57,8 @@ let calMonth = null;          // "yyyy-mm"
 let calDay = LB.todayLocal();
 let settingsSub = null;   // subconfiguração aberta (null = lista dos Ajustes)
 let settingsProgram = null; // programa aberto nos Ajustes (null = lista de programas)
-let readingFormOpen = false; // formulário de nova leitura completa (quadradinho ＋)
+let readingFormOpen = false; // formulário de nova leitura completa (＋ do fim da linha)
+let expandedReading = -1;    // leitura com detalhes abertos na linha do tempo
 let bible = null;             // {books:[{chapters:[[versos]]}]}
 let bibleState = "idle";      // idle|loading|ready|error
 let bibleProgress = "";
@@ -1430,10 +1431,11 @@ function achievementsHtml() {
       <span class="ach-short">${esc(a.shortDesc)}</span></button>`;
   }
   if (section !== null) html += `</div>`;
-  /* Registro em quadradinhos de 3 colunas com borda (prévia
-     aprovada): cabeçalho com resumo, mais recente primeiro,
-     número em círculo, datas, selinho de duração, 🗑 discreto e
-     quadradinho tracejado ＋ que abre o formulário. Cores de
+  /* Registro em linha do tempo (prévia aprovada): cabeçalho com
+     resumo continua; mais antigas em cima descendo pras mais
+     novas, número em círculo sobre a linha, cartão com borda na
+     cor do tema. Fechado mostra ano que terminou + selinho de
+     dias; tocar abre os detalhes no próprio cartão. Cores de
      acordo com o tema (--purple/--deep/--soft no CSS). */
   let firstYear = 0, totalDuration = 0, dated = 0;
   for (const r of readings) {
@@ -1457,24 +1459,51 @@ function achievementsHtml() {
       <div class="reg-stat"><b>${readings.length}</b><small>${readings.length === 1 ? "leitura" : "leituras"}</small></div>
       <div class="reg-stat"><b>${firstYear || "—"}</b><small>desde</small></div>
       <div class="reg-stat"><b>${average}</b><small>cada uma</small></div>
-    </div></div><div class="reg-grid">`;
-  for (let k = readings.length - 1; k >= 0; k--) {
+    </div></div><div class="reg-tl">`;
+  const order = readings.map((r, k) => k).sort((a, b) => {
+    const ea = LB.parseReadingDate(readings[a].end);
+    const eb = LB.parseReadingDate(readings[b].end);
+    if (!ea && !eb) return a - b;
+    if (!ea) return 1;
+    if (!eb) return -1;
+    if (ea !== eb) return ea < eb ? -1 : 1;
+    const sa = LB.parseReadingDate(readings[a].start) || "";
+    const sb = LB.parseReadingDate(readings[b].start) || "";
+    return sa === sb ? a - b : (sa < sb ? -1 : 1);
+  });
+  for (const k of order) {
     const r = readings[k];
     const m = String(r.title || "").match(/nº\s*(\d+)/);
     const number = m ? m[1] : String(k + 1);
     const days = LB.readingDurationDays(r.start, r.end);
-    html += `<div class="reg-tile">
-      <button class="reg-trash" data-action="reading-delete" data-index="${k}"
-        aria-label="Excluir leitura nº ${number}">🗑</button>
+    const endIso = LB.parseReadingDate(r.end);
+    const endYear = endIso ? endIso.slice(0, 4) : "";
+    const expanded = expandedReading === k;
+    html += `<div class="reg-item">
       <span class="reg-num">${number}</span>
-      <span class="reg-name">Leitura nº ${number}</span>
-      <span class="reg-dates">${esc(r.start || "?")}<br>→ ${esc(r.end || "?")}</span>
-      ${days > 0 ? `<span class="reg-dur">${days} ${days === 1 ? "dia" : "dias"}</span>` : ""}
+      <button class="reg-main" data-action="reading-toggle" data-index="${k}"
+        aria-expanded="${expanded}"
+        aria-label="${expanded ? "Fechar" : "Abrir"} detalhes da leitura nº ${number}">
+        <span><span class="reg-year">${endYear || "—"}</span><br>
+        <span class="reg-sub">Leitura nº ${number}${endYear ? " · terminou em " + endYear : ""}</span></span>
+        ${days > 0 ? `<span class="reg-dur">${days} ${days === 1 ? "dia" : "dias"}</span>` : ""}
+        <span class="reg-chev">${expanded ? "⌄" : "›"}</span>
+      </button>
+      ${expanded ? `<div class="reg-detail">
+        <button class="reg-trash" data-action="reading-delete" data-index="${k}"
+          aria-label="Excluir leitura nº ${number}">🗑 Excluir</button>
+        <b>Detalhes</b>
+        <small>Início: ${esc(r.start || "?")}</small>
+        <small>Término: ${esc(r.end || "?")}</small>
+        ${days > 0 ? `<small>Duração: ${days} ${days === 1 ? "dia" : "dias"} · ${esc(LB.readingDurationApprox(days))}</small>` : ""}
+      </div>` : ""}
     </div>`;
   }
-  html += `<button class="reg-tile reg-new" data-action="reading-new">
-      <span class="plus">＋</span><span>Nova leitura</span>
-      <small>início → término<br>1 ano sugerido</small></button></div>`;
+  html += `<div class="reg-item" style="border:none;background:transparent;padding:0;margin-bottom:0">
+      <span class="reg-num" style="background:transparent;color:var(--purple);border:2px dashed var(--purple)">＋</span>
+      <button class="reg-item reg-new" data-action="reading-new" style="margin-bottom:0">
+        ＋ Nova leitura<small>início → término · 1 ano sugerido</small>
+      </button></div></div>`;
   if (readingFormOpen) {
     const today = LB.todayLocal();
     html += `<p class="bold" style="margin:16px 0 0">Nova leitura completa</p>
@@ -2053,6 +2082,11 @@ document.addEventListener("click", async e => {
     else if (action === "reading-new") {
       readingFormOpen = !readingFormOpen; render();
     }
+    else if (action === "reading-toggle") {
+      const idx = Number(el.dataset.index);
+      expandedReading = expandedReading === idx ? -1 : idx;
+      render();
+    }
     else if (action === "reading-add") {
       const startIso = $("#reg-start").value, endIso = $("#reg-end").value;
       if (startIso && endIso && endIso < startIso) {
@@ -2064,6 +2098,7 @@ document.addEventListener("click", async e => {
         start: LB.formatReadingDate(startIso),
         end: LB.formatReadingDate(endIso) });
       readingFormOpen = false;
+      expandedReading = -1;
       saveCompletedReadings(list);
       toast("📚 Leitura registrada! Agora são " + list.length + " vezes a Bíblia inteira.");
     }
@@ -2073,6 +2108,7 @@ document.addEventListener("click", async e => {
       const title = (list[idx] && list[idx].title) || "esta leitura";
       if (!confirm("Excluir " + title + "?\n\nEla sai do registro e das conquistas. Não tem como desfazer.")) return;
       list.splice(idx, 1);
+      expandedReading = -1;
       saveCompletedReadings(list);
     }
     else if (action === "quick") { quick = { stage: "book", book: -1, chapter: 0, verse: 0, verseEnd: 0, query: "" }; go("quick"); ensureBible(); }
