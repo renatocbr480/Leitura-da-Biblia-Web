@@ -56,6 +56,7 @@ let scheduleCtx = null;       // {cloudId}
 let calMonth = null;          // "yyyy-mm"
 let calDay = LB.todayLocal();
 let settingsSub = null;   // subconfiguração aberta (null = lista dos Ajustes)
+let settingsProgram = null; // programa aberto nos Ajustes (null = lista de programas)
 let bible = null;             // {books:[{chapters:[[versos]]}]}
 let bibleState = "idle";      // idle|loading|ready|error
 let bibleProgress = "";
@@ -1454,6 +1455,18 @@ function settingsSubtitle(id) {
     : "Nenhum programa ainda";
   return "Versão web para iPhone e navegador";
 }
+function programProgressPercent(p) {
+  const segs = segmentsOf(p), total = LB.totalDaysOf(segs);
+  if (!total) return 0;
+  const marks = allMarks(p), start = LB.startDateOf(segs);
+  let done = 0;
+  for (let i = 0; i < total; i++) if (marks.has(LB.addDays(start, i))) done++;
+  return Math.min(100, Math.round(done * 100 / total));
+}
+function programTypeLabel(p) {
+  const base = (p.startChapter || 0) > 0 ? "A partir de um livro" : "Bíblia inteira";
+  return p.shared ? base + " · lido juntos " + LB.normalizeSharedSymbol(p.sharedSymbol) : base;
+}
 function settingsHtml() {
   const last = state.lastSync ? new Date(state.lastSync).toLocaleString("pt-BR") : "ainda não";
   const account = `<div class="row">${user.photo ? `<img class="avatar" style="margin:0;width:44px;height:44px" src="${esc(user.photo)}" alt="">` : ""}
@@ -1463,29 +1476,54 @@ function settingsHtml() {
       <button class="btn sec small" data-action="sync">Sincronizar agora</button>
       <button class="btn sec small" data-action="join">Entrar com código</button>
       <button class="btn danger small" data-action="signout">Sair da conta</button></div>`;
-  let programs = `<div class="row"><span class="grow bold">📚 ${state.programs.length} ${state.programs.length === 1 ? "programa" : "programas"}</span>
-    <button class="btn small" data-action="new-program">＋ Novo programa</button></div>`;
-  for (const p of state.programs) {
-    const color = programColor(p), stroke = programStroke(p);
+  /* Programas separados nos Ajustes: lista com cor/nome/tipo/
+     progresso; tocar abre tela só daquele programa. */
+  const openProgram = settingsProgram
+    ? state.programs.find(p => p.cloudId === settingsProgram) : null;
+  if (settingsProgram && !openProgram) settingsProgram = null;
+  let programs;
+  if (!openProgram) {
+    programs = state.programs.length ? "" :
+      `<p class="muted">Nenhum programa ainda. Crie o primeiro ou entre com código de convite.</p>`;
+    for (const p of state.programs) {
+      const color = programColor(p);
+      programs += `<button class="group-head" data-action="settings-program" data-id="${esc(p.cloudId)}"
+        style="border-top:1px solid var(--line);padding:12px 0">
+        <span style="width:38px;height:38px;border-radius:50%;background:${cssColor(color)};
+          display:inline-grid;place-items:center;color:#fff;font-size:17px;flex:none">${p.shared ? esc(LB.normalizeSharedSymbol(p.sharedSymbol)) : "📖"}</span>
+        <span class="grow" style="text-align:left;margin-left:12px"><span class="t">${esc(p.name)}</span><br>
+        <span class="s">${esc(programTypeLabel(p))} · ${programProgressPercent(p)}%</span></span>
+        <span style="font-size:26px;color:${cssColor(color)}">›</span></button>`;
+    }
+    programs += `<button class="group-head" data-action="new-program"
+      style="border-top:1px solid var(--line);padding:12px 0">
+      <span style="width:38px;height:38px;border-radius:50%;background:var(--soft,#eee);
+        display:inline-grid;place-items:center;font-size:20px;flex:none">＋</span>
+      <span class="grow" style="text-align:left;margin-left:12px"><span class="t">Novo programa de leitura</span><br>
+      <span class="s">Bíblia inteira ou a partir de um livro</span></span>
+      <span style="font-size:26px" class="muted">›</span></button>`;
+  } else {
+    const p = openProgram, color = programColor(p), stroke = programStroke(p);
     const owner = p.ownerUid === user.uid;
-    programs += `<div style="border-top:1px solid var(--line);margin-top:16px;padding-top:14px">
-      <div class="prog-head"><span class="prog-name grow">${esc(p.name)}</span>${avatarsHtml(p)}</div>
-      <div class="muted small">${p.shared ? "Compartilhado " + esc(LB.normalizeSharedSymbol(p.sharedSymbol)) : "Pessoal"}${owner ? "" : " · criado por " + esc(memberName(p, p.ownerUid))}</div>
+    programs = `<div style="background:${cssColor(color)};color:#fff;border-radius:16px;padding:14px">
+        <div class="bold" style="font-size:19px">${p.shared ? esc(LB.normalizeSharedSymbol(p.sharedSymbol)) + " " : ""}${esc(p.name)}</div>
+        <div class="small">${esc(programTypeLabel(p))} · ${programProgressPercent(p)}% concluído</div></div>
+      <div class="muted small" style="margin-top:10px">${p.shared ? "Compartilhado " + esc(LB.normalizeSharedSymbol(p.sharedSymbol)) : "Pessoal"}${owner ? "" : " · criado por " + esc(memberName(p, p.ownerUid))}</div>
       <label class="flabel">Cor</label><div class="swatches">
         ${PALETTE.map((c, i) => `<button class="swatch ${c === color ? "sel" : ""}" style="background:${cssColor(c)}" data-action="color" data-id="${esc(p.cloudId)}" data-color="${c}" aria-label="${PALETTE_NAMES[i]}">${c === color ? "✓" : ""}</button>`).join("")}
       </div>
       <label class="flabel">Traço no calendário</label><div class="row">
-        ${STROKES.map((s, i) => `<button class="stroke-opt ${i === stroke ? "sel" : ""}" data-action="stroke" data-id="${esc(p.cloudId)}" data-stroke="${i}" aria-label="${s}">${["⠿", "━", "〰", "⬤"][i]}</button>`).join("")}
+        ${STROKES.map((st, i) => `<button class="stroke-opt ${i === stroke ? "sel" : ""}" data-action="stroke" data-id="${esc(p.cloudId)}" data-stroke="${i}" aria-label="${st}">${["⠿", "━", "〰", "⬤"][i]}</button>`).join("")}
       </div>
       ${p.shared && owner ? `<label class="flabel">Símbolo do compartilhado</label><div class="row">
-        ${LB.SHARED_SYMBOLS.map(s => `<button class="circle ${LB.normalizeSharedSymbol(p.sharedSymbol) === s ? "on" : ""}" style="${LB.normalizeSharedSymbol(p.sharedSymbol) === s ? "background:" + cssColor(color) : ""}" data-action="symbol" data-id="${esc(p.cloudId)}" data-symbol="${s}">${s}</button>`).join("")}
+        ${LB.SHARED_SYMBOLS.map(sym => `<button class="circle ${LB.normalizeSharedSymbol(p.sharedSymbol) === sym ? "on" : ""}" style="${LB.normalizeSharedSymbol(p.sharedSymbol) === sym ? "background:" + cssColor(color) : ""}" data-action="symbol" data-id="${esc(p.cloudId)}" data-symbol="${sym}">${sym}</button>`).join("")}
       </div>` : ""}
       <div class="row" style="flex-wrap:wrap;margin-top:16px">
         ${owner ? `<button class="btn sec small" data-action="config" data-id="${esc(p.cloudId)}">⚙️ Configurar</button>` : ""}
         ${p.shared && owner ? `<button class="btn sec small" data-action="invite" data-id="${esc(p.cloudId)}">Gerar código de convite</button>` : ""}
         ${owner ? `<button class="btn danger small" data-action="delete-program" data-id="${esc(p.cloudId)}">Excluir programa</button>`
                 : `<button class="btn danger small" data-action="leave-program" data-id="${esc(p.cloudId)}">Sair deste programa</button>`}
-      </div></div>`;
+      </div>`;
   }
   const about = `<p class="muted">Mesmos programas e marcações do aplicativo Android, sincronizando pela sua conta Google.
      O texto da Bíblia fica guardado neste aparelho depois da primeira preparação.
@@ -1497,12 +1535,13 @@ function settingsHtml() {
      nada de expandir acordeão na mesma tela. */
   if (settingsSub && bodies[settingsSub]) {
     const title = SETTINGS_SUBS.find(([id]) => id === settingsSub)[1];
+    const inProgram = settingsSub === "programas" && settingsProgram;
     return `<div style="margin:4px 0 10px"><button class="btn sec small"
-        data-action="settings-back">← Ajustes</button></div>`
-      + header(title, settingsSubtitle(settingsSub))
+        data-action="settings-back">← ${inProgram ? "Programas" : "Ajustes"}</button></div>`
+      + (inProgram ? "" : header(title, settingsSubtitle(settingsSub)))
       + `<section class="card">${bodies[settingsSub]}</section>`;
   }
-  settingsSub = null;
+  settingsSub = null; settingsProgram = null;
   let html = header("Ajustes", "Conta e programas ⚙️");
   for (const [id, title] of SETTINGS_SUBS) {
     html += `<section class="card" style="padding:6px 16px">
@@ -1739,7 +1778,7 @@ function readProgramForm() {
    onde veio, e só sai do site a partir da inicial. */
 let navStack = [];
 function snapshotNav() {
-  return { screen, readingCtx, scheduleCtx, calDay, settingsSub,
+  return { screen, readingCtx, scheduleCtx, calDay, settingsSub, settingsProgram,
     quick: Object.assign({}, quick), scrollY: window.scrollY };
 }
 function go(next) {
@@ -1762,6 +1801,7 @@ window.addEventListener("popstate", () => {
   const prev = navStack.pop();
   if (!prev) { screen = "home"; render(); return; }
   screen = prev.screen; settingsSub = prev.settingsSub || null;
+  settingsProgram = prev.settingsProgram || null;
   readingCtx = prev.readingCtx;
   scheduleCtx = prev.scheduleCtx; calDay = prev.calDay; quick = prev.quick;
   render();
@@ -1780,14 +1820,20 @@ document.addEventListener("click", async e => {
   try {
     if (action === "signin") await signIn();
     else if (action === "signout") { await auth.signOut(); }
-    else if (action === "nav") { if (el.dataset.screen === "settings") settingsSub = null; go(el.dataset.screen); window.scrollTo(0, 0); }
+    else if (action === "nav") { if (el.dataset.screen === "settings") { settingsSub = null; settingsProgram = null; } go(el.dataset.screen); window.scrollTo(0, 0); }
     else if (action === "settings-sub") {
       navStack.push(snapshotNav());
       try { history.pushState({ lb: navStack.length }, ""); } catch (e) {}
       settingsSub = id; render(); window.scrollTo(0, 0);
     }
+    else if (action === "settings-program") {
+      navStack.push(snapshotNav());
+      try { history.pushState({ lb: navStack.length }, ""); } catch (e) {}
+      settingsProgram = id; render(); window.scrollTo(0, 0);
+    }
     else if (action === "settings-back") {
       if (navStack.length) history.back();
+      else if (settingsProgram) { settingsProgram = null; render(); window.scrollTo(0, 0); }
       else { settingsSub = null; render(); window.scrollTo(0, 0); }
     }
     else if (action === "ach-close" || action === "ach-see") {
