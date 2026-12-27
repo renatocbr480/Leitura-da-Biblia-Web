@@ -3,10 +3,10 @@
    navegador + Bíblia indexada). Sincronização precisa de internet.
    Os scripts versionados (?v=19) e os do Firebase entram no cache já
    na instalação — sem isso, abrir offline depois da primeira visita
-   caía em branco porque o index pede app.js?v=19 e o cache só tinha
+   caía em branco porque o index pede app.js?v=20 e o cache só tinha
    app.js sem versão, e o login nem carregava. */
-const CACHE = "leitura-biblia-web-v20";
-const SHELL = ["./", "./index.html", "./app.js?v=19", "./logic.js?v=19",
+const CACHE = "leitura-biblia-web-v21";
+const SHELL = ["./", "./index.html", "./app.js?v=20", "./logic.js?v=20",
   "./manifest.webmanifest", "./icon.svg",
   "https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js",
   "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js",

@@ -9,6 +9,10 @@ vice-versa.
 
 ## O que tem
 
+- Divisão das leituras na lógica do Renato (v2.64): capítulo fechado é prioridade, capítulo longo divide
+  no meio só quando equilibra com o vizinho, capítulo curto agrupa;
+  programa já iniciado só muda de amanhã em diante, mesmo término,
+  e a migração grava e sincroniza uma vez. Mesmo cálculo do Android.
 - Início com banner roxo da marca e os programas: fotos/iniciais de quem participa, TAGs
   (% concluído, dias lidos, faltam, em dia/atrasado, ritmo ≈min/dia),
   leitura de hoje, marcar lido / lido juntos, 💭 comentário do dia e

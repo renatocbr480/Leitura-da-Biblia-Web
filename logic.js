@@ -56,6 +56,7 @@ function verseAtOffset(chapter, offset) {
 
 /* ---------- segmentos de ritmo (mesmo formato do Android) ---------- */
 function segLengthDays(seg) {
+  if (seg.logic === 3) return seg.days;
   if (seg.legacy) {
     const remaining = TOTAL_CHAPTERS - seg.startChapter;
     return remaining <= 0 ? 0 : Math.max(1, Math.ceil(remaining / seg.pace - 1e-9));
@@ -70,9 +71,12 @@ function segLengthDays(seg) {
 const segEndDate = seg => addDays(seg.startDate, Math.max(0, segLengthDays(seg) - 1));
 const segCharsPerDay = seg => seg.legacy ? seg.pace * (TOTAL_CHARS / TOTAL_CHAPTERS) : seg.pace;
 function serializeSegments(segs) {
-  return segs.map(s => s.legacy
-    ? s.startDate + "|" + s.startChapter + "|" + s.pace.toFixed(6)
-    : "2|" + s.startDate + "|" + s.startOffset + "|" + s.pace.toFixed(4)).join("\n");
+  return segs.map(s => {
+    if (s.legacy) return s.startDate + "|" + s.startChapter + "|" + s.pace.toFixed(6);
+    const base = "2|" + s.startDate + "|" + s.startOffset + "|" + s.pace.toFixed(4);
+    /* Campos extras da lógica do Renato que a versão antiga ignora. */
+    return s.logic === 3 ? base + "|3|" + s.days + "|" + s.endOffset : base;
+  }).join("\n");
 }
 function parseSegments(raw) {
   if (!raw || !String(raw).trim()) return null;
@@ -84,11 +88,21 @@ function parseSegments(raw) {
       if (p[0] === "2") {
         const offset = Number(p[2]), pace = Number(p[3]);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(p[1]) || !(offset >= 0 && offset < TOTAL_CHARS) || !(pace > 0)) return null;
-        list.push({ startDate: p[1], legacy: false, startChapter: -1, startOffset: offset, pace });
+        if (p[4] === "3") {
+          const days = p.length >= 6 ? Number(p[5])
+            : Math.max(1, Math.round((TOTAL_CHARS - offset) / pace));
+          const endOffset = p.length >= 7 ? Number(p[6]) : TOTAL_CHARS;
+          if (!(days > 0) || !(endOffset > offset && endOffset <= TOTAL_CHARS)) return null;
+          list.push({ startDate: p[1], legacy: false, startChapter: -1,
+            startOffset: offset, pace, logic: 3, days, endOffset });
+        } else {
+          list.push({ startDate: p[1], legacy: false, startChapter: -1,
+            startOffset: offset, pace, logic: 2, days: 0, endOffset: TOTAL_CHARS });
+        }
       } else {
         const chapter = Number(p[1]), pace = Number(p[2]);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(p[0]) || !(chapter >= 0 && chapter < TOTAL_CHAPTERS) || !(pace > 0)) return null;
-        list.push({ startDate: p[0], legacy: true, startChapter: chapter, startOffset: CUM[chapter], pace });
+        list.push({ startDate: p[0], legacy: true, startChapter: chapter, startOffset: CUM[chapter], pace, logic: 1, days: 0, endOffset: TOTAL_CHARS });
       }
     }
   } catch (e) { return null; }
@@ -103,8 +117,24 @@ function parseSegments(raw) {
 }
 const calibratedDays = years => Math.max(1, Math.min(5, years)) * 365;
 const calibratedCharsPerDay = years => TOTAL_CHARS / calibratedDays(years);
+/* Segmento novo na lógica do Renato (v2.64): capítulo fechado é
+   prioridade, capítulo longo divide no meio só quando equilibra. */
+function balancedSegment(startDate, startOffset, charsPerDay) {
+  const pace = Math.round(charsPerDay * 10000) / 10000;
+  const days = Math.max(1, Math.round((TOTAL_CHARS - startOffset) / pace));
+  return { startDate, legacy: false, startChapter: -1, startOffset, pace,
+    logic: 3, days, endOffset: TOTAL_CHARS };
+}
+function balancedExactSegment(startDate, startOffset, endOffset, days) {
+  const exactDays = Math.max(1, days);
+  const pace = Math.round((endOffset - startOffset) / exactDays * 10000) / 10000;
+  return { startDate, legacy: false, startChapter: -1, startOffset, pace,
+    logic: 3, days: exactDays, endOffset };
+}
 function initialFrom(start, startChapter, years) {
-  return [{ startDate: start, legacy: false, startChapter: -1, startOffset: CUM[Math.max(0, Math.min(TOTAL_CHAPTERS - 1, startChapter))], pace: calibratedCharsPerDay(years) }];
+  return [balancedSegment(start,
+    CUM[Math.max(0, Math.min(TOTAL_CHAPTERS - 1, startChapter))],
+    calibratedCharsPerDay(years))];
 }
 const startDateOf = segs => segs[0].startDate;
 const endDateOf = segs => segEndDate(segs[segs.length - 1]);
@@ -117,7 +147,128 @@ function segmentFor(segs, date) {
 const paceFor = (segs, date) => segCharsPerDay(segmentFor(segs, date));
 const startOffsetOf = segs => segs[0].legacy ? CUM[segs[0].startChapter] : segs[0].startOffset;
 
+const SPLIT_PENALTY = 0.05;
+const boundaryCache = new Map();
 function boundary(seg, dayOffset) {
+  if (dayOffset <= 0) return seg.startOffset;
+  if (seg.logic === 3) {
+    const bounds = balancedBoundaries(seg);
+    return dayOffset >= bounds.length - 1 ? seg.endOffset : bounds[dayOffset];
+  }
+  return oldBoundary(seg, dayOffset);
+}
+/* Fronteiras da lógica do Renato para o segmento inteiro, igual ao
+   Android: fins de capítulo e, só em capítulo mais longo que o alvo
+   do dia, o meio dele em partes parecidas; custo é o desvio do alvo
+   ao quadrado mais penalidade por cortar capítulo. Dias e fim
+   exatos, então a data de término não muda. */
+function balancedBoundaries(seg) {
+  const key = seg.startOffset + "|" + seg.endOffset + "|" + seg.days;
+  const cached = boundaryCache.get(key);
+  if (cached) return cached;
+  let bounds = computeBalancedBoundaries(seg, 3.0);
+  if (!bounds) bounds = computeBalancedBoundaries(seg, 12.0);
+  if (!bounds) bounds = computeBalancedBoundaries(seg, 1e9);
+  if (boundaryCache.size > 64) boundaryCache.clear();
+  boundaryCache.set(key, bounds);
+  return bounds;
+}
+function computeBalancedBoundaries(seg, windowFactor) {
+  const start = seg.startOffset, end = seg.endOffset, days = seg.days;
+  const target = (end - start) / days;
+  const points = [start];
+  const firstChapter = chapterAtOffset(Math.min(start, TOTAL_CHARS - 1));
+  for (let c = firstChapter; c < TOTAL_CHAPTERS && CUM[c] < end; c++) {
+    const chapterStart = CUM[c];
+    const chapterEnd = Math.min(CUM[c + 1], end);
+    const pieceStart = Math.max(chapterStart, start);
+    const length = chapterEnd - pieceStart;
+    if (length > target) {
+      const parts = length > 1.5 * target ? Math.ceil(length / target) : 2;
+      for (let i = 1; i < parts; i++) {
+        const frac = (pieceStart - chapterStart) / CHARS[c]
+          + (length / CHARS[c]) * i / parts;
+        let verse = Math.round(frac * VERSES[c]);
+        verse = Math.max(1, Math.min(VERSES[c] - 1, verse));
+        const point = chapterStart + Math.ceil(verse * CHARS[c] / VERSES[c]);
+        if (point > start && point < end) points.push(point);
+      }
+    }
+    if (chapterEnd > start && chapterEnd <= end) points.push(chapterEnd);
+  }
+  points.sort((a, b) => a - b);
+  const pts = [];
+  for (const point of points) {
+    if (!pts.length || pts[pts.length - 1] !== point) pts.push(point);
+  }
+  if (pts[pts.length - 1] !== end) pts.push(end);
+  const count = pts.length;
+  const split = pts.map(pt => pt !== start && pt !== end
+    && CUM[chapterAtOffset(pt)] !== pt);
+  if (count - 1 < days) return null;
+  let prevCost = new Array(count).fill(Infinity);
+  prevCost[0] = 0;
+  let prevLo = 0, prevHi = 0;
+  const parents = [];
+  for (let day = 1; day <= days; day++) {
+    const cost = new Array(count).fill(Infinity);
+    const parent = new Array(count).fill(-1);
+    let lo, hi;
+    if (day === days) {
+      lo = hi = count - 1;
+    } else {
+      const ideal = start + day * target;
+      lo = Math.max(1, lowerBound(pts, ideal - windowFactor * target));
+      hi = Math.min(count - 2, upperBound(pts, ideal + windowFactor * target));
+    }
+    for (let j = lo; j <= hi; j++) {
+      let best = Infinity, bestFrom = -1;
+      for (let i = prevLo; i <= prevHi; i++) {
+        if (!isFinite(prevCost[i]) || pts[i] >= pts[j]) continue;
+        const dayChars = pts[j] - pts[i];
+        if (day < days && (dayChars < 0.2 * target || dayChars > 2.4 * target)) continue;
+        const deviation = (dayChars - target) / target;
+        const total = prevCost[i] + deviation * deviation
+          + (split[j] && day < days ? SPLIT_PENALTY : 0);
+        if (total < best) { best = total; bestFrom = i; }
+      }
+      cost[j] = best;
+      parent[j] = bestFrom;
+    }
+    parents.push(parent);
+    prevCost = cost;
+    prevLo = lo; prevHi = hi;
+    let any = false;
+    for (let j = lo; j <= hi; j++) if (isFinite(cost[j])) any = true;
+    if (!any) return null;
+  }
+  const bounds = new Array(days + 1);
+  let index = count - 1;
+  bounds[days] = end;
+  for (let day = days; day >= 1; day--) {
+    index = parents[day - 1][index];
+    if (index < 0) return null;
+    bounds[day - 1] = pts[index];
+  }
+  return bounds;
+}
+function lowerBound(pts, value) {
+  let lo = 0, hi = pts.length - 1, answer = pts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (pts[mid] >= value) { answer = mid; hi = mid - 1; } else lo = mid + 1;
+  }
+  return answer;
+}
+function upperBound(pts, value) {
+  let lo = 0, hi = pts.length - 1, answer = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (pts[mid] <= value) { answer = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return answer;
+}
+function oldBoundary(seg, dayOffset) {
   if (dayOffset <= 0) return seg.startOffset;
   const ideal = seg.startOffset + Math.round(dayOffset * seg.pace);
   if (ideal >= TOTAL_CHARS) return TOTAL_CHARS;
@@ -222,7 +373,58 @@ function withPaceFrom(segs, fromDate, charsPerDay) {
   else offset = boundary(seg, Math.max(0, diffDays(seg.startDate, effective)));
   if (offset >= TOTAL_CHARS) offset = CUM[TOTAL_CHAPTERS - 1];
   const result = segs.filter(s => s.startDate < effective);
-  result.push({ startDate: effective, legacy: false, startChapter: -1, startOffset: offset, pace: charsPerDay });
+  result.push(balancedSegment(effective, offset, charsPerDay));
+  return result;
+}
+
+function charsFor(segs, date) {
+  const span = spanFor(segs, date);
+  return span ? span[1] - span[0] : 0;
+}
+function startOffsetFor(segs, date) {
+  const seg = segmentFor(segs, date);
+  if (seg.legacy) {
+    const r = rangeFor(segs, date);
+    return r ? CUM[r[0]] : TOTAL_CHARS;
+  }
+  return boundary(seg, Math.max(0, diffDays(seg.startDate, date)));
+}
+/* Aplica a lógica do Renato sem mexer no que já foi lido, igual ao
+   Android: até hoje fica como está, segmento novo começa amanhã no
+   mesmo ponto e com a mesma data de término; programa futuro
+   converte inteiro; segmento futuro agendado converte no lugar. */
+function migrateSegments(segs, today) {
+  const start = startDateOf(segs), end = endDateOf(segs);
+  if (today >= end) return segs;
+  if (!segs.some(s => (s.logic || 2) < 3)) return segs;
+  let anchor = addDays(today, 1);
+  if (anchor < start) anchor = start;
+  const future = segs.filter(s => s.startDate > today);
+  const result = segs.filter(s => s.startDate <= today);
+  const atAnchor = segmentFor(segs, anchor);
+  const firstFutureDate = future.length ? future[0].startDate : null;
+  if ((atAnchor.logic || 2) < 3 && (!firstFutureDate || anchor < firstFutureDate)) {
+    const offset = startOffsetFor(segs, anchor);
+    const until = future.length ? future[0].startOffset : TOTAL_CHARS;
+    const untilDate = future.length ? firstFutureDate : addDays(end, 1);
+    const days = diffDays(anchor, untilDate);
+    if (days > 0 && offset < until) {
+      result.push(balancedExactSegment(anchor, offset, until, days));
+    }
+  }
+  future.forEach((seg, i) => {
+    if (seg.logic === 3) { result.push(seg); return; }
+    const until = i + 1 < future.length ? future[i + 1].startOffset : TOTAL_CHARS;
+    const untilDate = i + 1 < future.length ? future[i + 1].startDate : addDays(end, 1);
+    const days = diffDays(seg.startDate, untilDate);
+    if (days > 0 && seg.startOffset < until) {
+      result.push(balancedExactSegment(seg.startDate, seg.startOffset, until, days));
+    } else {
+      result.push(seg);
+    }
+  });
+  result.sort((a, b) => a.startDate < b.startDate ? -1 : 1);
+  if (serializeSegments(result) === serializeSegments(segs)) return segs;
   return result;
 }
 
@@ -718,7 +920,7 @@ root.LB = { BOOKS, ABBR, CHAPTERS, CHARS, VERSES, TOTAL_CHAPTERS, TOTAL_CHARS, C
   chunkOps, orderOps, isPermanentSyncError, isTransientSyncError,
   parseDate, fmtDate, addDays, diffDays, todayLocal,
   globalChapter, bookIndexOf, chapterOf, bookOf, chapterName,
-  parseSegments, serializeSegments, initialFrom, calibratedCharsPerDay,
+  parseSegments, serializeSegments, initialFrom, calibratedCharsPerDay, migrateSegments, charsFor,
   startDateOf, endDateOf, totalDaysOf, segmentFor, paceFor, startOffsetOf,
   rangeFor, verseRangeFor, readingFor, minutesFor, withPaceFrom,
   paceMinutes, programTags, readingTitleWrap, frontReading, listeningText, listeningSummary,

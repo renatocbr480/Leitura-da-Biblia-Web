@@ -109,8 +109,28 @@ function saveState() {
 }
 const snap = o => o == null ? o : JSON.parse(JSON.stringify(o));
 const programById = cloudId => state.programs.find(p => p.cloudId === cloudId) || null;
+let migratingSegments = false;
 function segmentsOf(p) {
-  return LB.parseSegments(p.segments) || LB.initialFrom(p.startDate || LB.todayLocal(), p.startChapter || 0, p.years || 1);
+  const parsed = LB.parseSegments(p.segments);
+  if (!parsed) {
+    return LB.initialFrom(p.startDate || LB.todayLocal(), p.startChapter || 0, p.years || 1);
+  }
+  /* Lógica do Renato (v2.64): programa já iniciado ganha segmento
+     novo de amanhã em diante, sem mexer no lido nem no término.
+     Grava e sincroniza uma vez; quem está no programa recebe o
+     segmento novo pela sincronização. */
+  const migrated = LB.migrateSegments(parsed, LB.todayLocal());
+  if (migrated !== parsed && !migratingSegments && user && state) {
+    migratingSegments = true;
+    try {
+      const prev = snap(p);
+      p.segments = LB.serializeSegments(migrated);
+      pushProgram(p, prev);
+    } finally {
+      migratingSegments = false;
+    }
+  }
+  return migrated;
 }
 function marksOf(cloudId) {
   if (!state.marks[cloudId]) state.marks[cloudId] = {};
