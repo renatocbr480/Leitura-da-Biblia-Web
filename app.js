@@ -1065,11 +1065,17 @@ function programCard(p) {
   const { segs, total, done, overdue, percent, today } = programStats(p);
   const color = programColor(p), colorCss = cssColor(color);
   const tags = LB.programTags(percent, done, total, overdue, LB.paceFor(segs, today));
-  const inRange = today >= LB.startDateOf(segs) && today <= LB.endDateOf(segs);
-  const mine = markSet(p.cloudId, user.uid).has(today);
-  const together = markSet(p.cloudId, "together").has(today);
-  const readers = otherReaders(p, today);
-  const todayComment = commentsOf(p.cloudId, today).length > 0;
+  /* Leitura da frente (v2.59, ideia do Renato): com atraso, a
+     atrasada mais antiga vem na frente; concluindo, a próxima
+     assume até chegar na do dia. Sem atraso, a do dia. */
+  const frontInfo = LB.frontReading(LB.startDateOf(segs),
+    LB.endDateOf(segs), today, allMarks(p));
+  const front = frontInfo.date, frontOverdue = frontInfo.isOverdue;
+  const inRange = front >= LB.startDateOf(segs) && front <= LB.endDateOf(segs);
+  const mine = markSet(p.cloudId, user.uid).has(front);
+  const together = markSet(p.cloudId, "together").has(front);
+  const readers = otherReaders(p, front);
+  const todayComment = commentsOf(p.cloudId, front).length > 0;
   const scope = LB.startOffsetOf(segs) > 0
     ? "De " + LB.chapterName(LB.rangeFor(segs, LB.startDateOf(segs))[0]) + " até Apocalipse"
     : "Bíblia inteira";
@@ -1087,19 +1093,22 @@ function programCard(p) {
       : `<span class="tag" style="background:${blend(color, .88)};border-color:${blend(color, .55)}">${esc(t)}</span>`).join("")}</div>
     <div class="today-row">
       <div class="grow">
-        <div class="today-line">Hoje: <span class="ref">${esc(LB.readingTitleWrap(LB.readingFor(segs, today)))}</span>
-          ${inRange ? `<span class="muted small">· ≈${LB.minutesFor(segs, today)} min</span>` : ""}</div>
-        ${readers.length ? `<div class="readers">${esc(LB.readersLabel(readers, true))}</div>` : ""}
+        <div class="today-line">${frontOverdue
+          ? `⏳ Atrasada (${fmtBR(front).slice(0, 5)}):`
+          : "Hoje:"} <span class="ref">${esc(LB.readingTitleWrap(LB.readingFor(segs, front)))}</span>
+          ${inRange ? `<span class="muted small">· ≈${LB.minutesFor(segs, front)} min</span>` : ""}</div>
+        ${frontOverdue ? `<button class="today-peek" data-action="read" data-id="${esc(p.cloudId)}" data-date="${today}" aria-label="Abrir a leitura de hoje na Bíblia interna">${frontInfo.overdue > 1 ? `Faltam ${frontInfo.overdue} atrasadas · ` : ""}Hoje: ${esc(LB.readingFor(segs, today))} ›</button>` : ""}
+        ${readers.length ? `<div class="readers">${esc(LB.readersLabel(readers, !frontOverdue))}</div>` : ""}
       </div>
-      ${p.shared && inRange ? `<button class="mark-circle together-done" style="background:${together ? colorCss : "transparent"};border-color:${colorCss};color:${together ? "#fff" : colorCss}" data-action="mark-together" data-id="${esc(p.cloudId)}" data-date="${today}" aria-label="${esc(LB.togetherLabel(p.sharedSymbol, true))}">${together ? "✓" : esc(LB.normalizeSharedSymbol(p.sharedSymbol))}</button>` : ""}
-      ${inRange ? `<button class="mark-circle ${mine ? "done" : ""}" data-action="mark" data-id="${esc(p.cloudId)}" data-date="${today}" aria-label="Marcar como lido">${mine ? "✓" : ""}</button>` : ""}
+      ${p.shared && inRange ? `<button class="mark-circle together-done" style="background:${together ? colorCss : "transparent"};border-color:${colorCss};color:${together ? "#fff" : colorCss}" data-action="mark-together" data-id="${esc(p.cloudId)}" data-date="${front}" aria-label="${esc(LB.togetherLabel(p.sharedSymbol, true))}">${together ? "✓" : esc(LB.normalizeSharedSymbol(p.sharedSymbol))}</button>` : ""}
+      ${inRange ? `<button class="mark-circle ${mine ? "done" : ""}" data-action="mark" data-id="${esc(p.cloudId)}" data-date="${front}" aria-label="Marcar como lido">${mine ? "✓" : ""}</button>` : ""}
     </div>
     <div class="actions">
-      ${inRange ? actionHtml("jw", p, today, JW_ICON, "JW Library", "jw", `border-color:${colorCss};box-shadow:0 0 0 2px ${colorCss}`, "Abrir esta leitura no JW Library") : ""}
-      ${actionHtml("read", p, today, "📕", "Bíblia interna", "", "", "Ler a leitura de hoje na Bíblia interna")}
+      ${inRange ? actionHtml("jw", p, front, JW_ICON, "JW Library", "jw", `border-color:${colorCss};box-shadow:0 0 0 2px ${colorCss}`, "Abrir esta leitura no JW Library") : ""}
+      ${actionHtml("read", p, front, "📕", "Bíblia interna", "", "", "Ler esta leitura na Bíblia interna")}
       ${actionHtml("schedule", p, today, "📅", "Calendário", "", "", "Ver programação completa")}
-      ${actionHtml("comment", p, today, "💭", "Reflexão", todayComment ? "" : "faded", "", "Comentário do dia")}
-      ${inRange ? actionHtml("copy", p, today, "📋", "Copiar", "", "", "Copiar leitura para ouvir, sem os números dos versículos") : ""}
+      ${actionHtml("comment", p, front, "💭", "Reflexão", todayComment ? "" : "faded", "", "Comentário do dia")}
+      ${inRange ? actionHtml("copy", p, front, "📋", "Copiar", "", "", "Copiar leitura para ouvir, sem os números dos versículos") : ""}
     </div>
   </section>`;
 }

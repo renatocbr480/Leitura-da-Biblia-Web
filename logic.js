@@ -258,6 +258,19 @@ function programTags(percent, doneDays, totalDays, overdueDays, charsPerDay) {
   return tags;
 }
 
+/* Leitura da frente do cartão (v2.59, ideia do Renato): havendo
+   dia passado sem marcação, a atrasada mais antiga vem na frente;
+   concluindo, a próxima assume, até chegar na do dia. Sem atraso,
+   a frente é hoje. marks: Set ou lista de datas ISO. */
+function frontReading(start, end, today, marks) {
+  const set = marks instanceof Set ? marks : new Set(marks || []);
+  let overdue = 0, first = null;
+  for (let d = start; d < today && d <= end; d = addDays(d, 1)) {
+    if (!set.has(d)) { overdue++; if (!first) first = d; }
+  }
+  return { date: first || today, overdue, isOverdue: !!first };
+}
+
 /* ---------- copiar leitura para ouvir (v2.25–v2.35) ---------- */
 const displayBook = b => b === "Salmos" ? "Salmo" : b;
 function listeningSummary(chapters) {
@@ -593,7 +606,7 @@ root.LB = { BOOKS, ABBR, CHAPTERS, CHARS, VERSES, TOTAL_CHAPTERS, TOTAL_CHARS, C
   parseSegments, serializeSegments, initialFrom, calibratedCharsPerDay,
   startDateOf, endDateOf, totalDaysOf, segmentFor, paceFor, startOffsetOf,
   rangeFor, verseRangeFor, readingFor, minutesFor, withPaceFrom,
-  paceMinutes, programTags, readingTitleWrap, listeningText, listeningSummary,
+  paceMinutes, programTags, readingTitleWrap, frontReading, listeningText, listeningSummary,
   normalizeInviteCode, isPlausibleInviteCode, newInviteCode, formatInviteCode,
   SHARED_SYMBOLS, normalizeSharedSymbol, togetherLabel, joinNames, readersLabel,
   localIdFor, stripSeededCompletedReadings, currentStreak, normalizeText,
