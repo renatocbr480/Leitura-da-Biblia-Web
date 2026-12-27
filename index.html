@@ -188,6 +188,26 @@ input.field::placeholder,textarea.note::placeholder{color:var(--muted);opacity:1
 dialog::backdrop{background:#1e1b3a66}
 dialog h3{margin:0 0 6px;font-size:19px}
 .dlg-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
+/* certificado da conquista (v2.60): creme no claro, escuro
+   elegante no escuro, borda dourada dupla; apagada cinza */
+.cert{background:color-mix(in srgb,var(--card) 86%,#f59e0b 14%);border:2px solid var(--gold);border-radius:18px;padding:6px}
+.cert-inner{border:1px solid #fcd34d;border-radius:13px;padding:18px;text-align:center}
+.cert-caps{margin:0;font-size:11px;font-weight:800;letter-spacing:.18em;text-transform:uppercase;color:#b45309}
+.cert-medal{width:78px;height:78px;margin:12px auto 10px;border-radius:50%;background:linear-gradient(135deg,#fde68a,var(--gold));border:2px solid #b45309;display:flex;align-items:center;justify-content:center;font-size:38px}
+.cert-title{margin:0;font-size:22px}
+.cert-desc{margin:4px 0 0}
+.cert-phrase{margin:6px 0 0;font-size:13px;font-weight:800;color:#b45309}
+.cert-nums{display:flex;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid #fcd34d}
+.cert-num{flex:1;display:flex;flex-direction:column;gap:2px}
+.cert-num-v{font-size:16px;font-weight:800}
+.cert-num-l{font-size:11px;color:var(--muted)}
+.cert.locked{background:var(--soft);border-color:var(--line)}
+.cert.locked .cert-inner{border-color:var(--line)}
+.cert.locked .cert-caps,.cert.locked .cert-phrase{color:var(--muted)}
+.cert.locked .cert-medal{background:linear-gradient(135deg,var(--soft),var(--line));border-color:var(--muted)}
+.cert.locked .cert-title,.cert.locked .cert-num-v{color:var(--muted)}
+.cert.locked .cert-nums{border-top-color:var(--line)}
+
 .bar{height:10px;border-radius:99px;background:var(--soft);overflow:hidden}
 .bar i{display:block;height:100%;background:var(--purple);border-radius:99px;transition:width .2s}
 .empty{text-align:center;padding:28px 16px}
@@ -202,7 +222,7 @@ dialog h3{margin:0 0 6px;font-size:19px}
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-<script src="logic.js?v=15"></script>
-<script src="app.js?v=15"></script>
+<script src="logic.js?v=16"></script>
+<script src="app.js?v=16"></script>
 </body>
 </html>

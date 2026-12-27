@@ -480,46 +480,75 @@ function achievementsCompute({ markDays, markedDaysSum, firstProgramMarkDays,
   const books = completed >= 1 ? 66 : oldBooks;
   const oldStreak = currentStreak(firstProgramMarkDays || new Set(), today);
   const items = [], legacyUnlockedIds = new Set();
-  const add = (id, section, title, desc, shortDesc, unlocked, legacy) => {
-    items.push({ id, section, title, desc, shortDesc, unlocked });
+  /* Progresso real do certificado (v2.60), igual ao Android:
+     atual limitado ao critério, porcentagem e o que falta. */
+  const missing = (current, target, unit) => {
+    const left = Math.max(0, target - current);
+    return (left === 1 ? "Falta " : "Faltam ") + left + " " + unit
+      + " pra conquistar esta medalha.";
+  };
+  const add = (id, section, title, desc, shortDesc, unlocked, legacy,
+      progressCurrent, progressTarget, progressUnit, missingText) => {
+    const target = Math.max(1, progressTarget || 1);
+    const current = Math.max(0, Math.min(progressCurrent || 0, target));
+    items.push({ id, section, title, desc, shortDesc, unlocked,
+      progressCurrent: current, progressTarget: target,
+      progressUnit, missingText,
+      progressPercent: Math.round(100 * current / target) });
     if (legacy) legacyUnlockedIds.add(id);
   };
-  add("seq-3", "Sequência de dias", "Início humilde", "Você leu a Bíblia por 3 dias consecutivos!", "3 dias seguidos", best >= 3, oldStreak >= 3);
-  add("seq-7", "Sequência de dias", "Começo nobre", "Você leu a Bíblia por 7 dias consecutivos!", "7 dias seguidos", best >= 7, oldStreak >= 7);
-  add("seq-14", "Sequência de dias", "No caminho", "Você leu a Bíblia por duas semanas consecutivas!", "14 dias seguidos", best >= 14, oldStreak >= 14);
-  add("seq-30", "Sequência de dias", "Leitor lunar", "Você leu a Bíblia por 30 dias consecutivos!", "30 dias seguidos", best >= 30, oldStreak >= 30);
-  add("seq-90", "Sequência de dias", "Estudo épico", "Você leu a Bíblia durante 90 dias seguidos!", "90 dias seguidos", best >= 90, oldStreak >= 90);
-  add("seq-180", "Sequência de dias", "Ótimo estudante", "Você estudou a Bíblia durante 180 dias seguidos!", "180 dias seguidos", best >= 180, oldStreak >= 180);
-  add("seq-365", "Sequência de dias", "Mestre da leitura", "Você leu a Bíblia todos os dias durante um ano!", "1 ano todo dia", best >= 365, oldStreak >= 365);
-  add("seq-730", "Sequência de dias", "Campeão da leitura", "Você leu a Bíblia diariamente sem parar durante 2 anos!", "2 anos sem parar", best >= 730, oldStreak >= 730);
-  add("livros-1", "Livros terminados", "Um livro", "Você leu todos os capítulos de 1 livro!", "1 livro", books >= 1, oldBooks >= 1);
-  add("livros-5", "Livros terminados", "Cinco livros", "Você leu todos os capítulos de 5 livros!", "5 livros", books >= 5, oldBooks >= 5);
-  add("livros-10", "Livros terminados", "Dez livros", "Você leu todos os capítulos de 10 livros!", "10 livros", books >= 10, oldBooks >= 10);
-  add("livros-20", "Livros terminados", "Vinte livros", "Você leu todos os capítulos de 20 livros!", "20 livros", books >= 20, oldBooks >= 20);
-  add("livros-30", "Livros terminados", "Trinta livros", "Você leu todos os capítulos de 30 livros!", "30 livros", books >= 30, oldBooks >= 30);
-  for (const [id, title, desc, shortDesc] of [
-    ["grupo-paulo", "Amigo por correspondência", "Você leu todas as cartas de Paulo!", "Cartas de Paulo"],
-    ["grupo-poeticos", "Poeta", "Você leu todos os livros poéticos!", "Livros poéticos"],
-    ["grupo-realeza", "Realeza", "Você terminou a leitura dos livros: Samuel, Reis e Crônicas.", "Samuel, Reis e Crônicas"],
-    ["grupo-profetas", "Profetas menores", "Você terminou a leitura de todos os profetas menores!", "Profetas menores"],
-    ["grupo-evangelhos", "Evangelista", "Você estudou profundamente todos os quatro evangelhos!", "4 evangelhos"],
-    ["grupo-hebraico", "Erudito hebraico", "Você leu todas as Escrituras Hebraico-Aramaicas!", "Escrituras Hebraicas"],
-    ["grupo-grego", "Erudito grego", "Você leu todas as Escrituras Gregas Cristãs!", "Escrituras Gregas"]]) {
-    add(id, "Grupos de livros", title, desc, shortDesc, completed >= 1, completed >= 1);
+  add("seq-3", "Sequência de dias", "Início humilde", "Você leu a Bíblia por 3 dias consecutivos!", "3 dias seguidos", best >= 3, oldStreak >= 3, best, 3, "dias seguidos", missing(best, 3, "dias seguidos"));
+  add("seq-7", "Sequência de dias", "Começo nobre", "Você leu a Bíblia por 7 dias consecutivos!", "7 dias seguidos", best >= 7, oldStreak >= 7, best, 7, "dias seguidos", missing(best, 7, "dias seguidos"));
+  add("seq-14", "Sequência de dias", "No caminho", "Você leu a Bíblia por duas semanas consecutivas!", "14 dias seguidos", best >= 14, oldStreak >= 14, best, 14, "dias seguidos", missing(best, 14, "dias seguidos"));
+  add("seq-30", "Sequência de dias", "Leitor lunar", "Você leu a Bíblia por 30 dias consecutivos!", "30 dias seguidos", best >= 30, oldStreak >= 30, best, 30, "dias seguidos", missing(best, 30, "dias seguidos"));
+  add("seq-90", "Sequência de dias", "Estudo épico", "Você leu a Bíblia durante 90 dias seguidos!", "90 dias seguidos", best >= 90, oldStreak >= 90, best, 90, "dias seguidos", missing(best, 90, "dias seguidos"));
+  add("seq-180", "Sequência de dias", "Ótimo estudante", "Você estudou a Bíblia durante 180 dias seguidos!", "180 dias seguidos", best >= 180, oldStreak >= 180, best, 180, "dias seguidos", missing(best, 180, "dias seguidos"));
+  add("seq-365", "Sequência de dias", "Mestre da leitura", "Você leu a Bíblia todos os dias durante um ano!", "1 ano todo dia", best >= 365, oldStreak >= 365, best, 365, "dias seguidos", missing(best, 365, "dias seguidos"));
+  add("seq-730", "Sequência de dias", "Campeão da leitura", "Você leu a Bíblia diariamente sem parar durante 2 anos!", "2 anos sem parar", best >= 730, oldStreak >= 730, best, 730, "dias seguidos", missing(best, 730, "dias seguidos"));
+  add("livros-1", "Livros terminados", "Um livro", "Você leu todos os capítulos de 1 livro!", "1 livro", books >= 1, oldBooks >= 1, books, 1, "livros", missing(books, 1, "livros"));
+  add("livros-5", "Livros terminados", "Cinco livros", "Você leu todos os capítulos de 5 livros!", "5 livros", books >= 5, oldBooks >= 5, books, 5, "livros", missing(books, 5, "livros"));
+  add("livros-10", "Livros terminados", "Dez livros", "Você leu todos os capítulos de 10 livros!", "10 livros", books >= 10, oldBooks >= 10, books, 10, "livros", missing(books, 10, "livros"));
+  add("livros-20", "Livros terminados", "Vinte livros", "Você leu todos os capítulos de 20 livros!", "20 livros", books >= 20, oldBooks >= 20, books, 20, "livros", missing(books, 20, "livros"));
+  add("livros-30", "Livros terminados", "Trinta livros", "Você leu todos os capítulos de 30 livros!", "30 livros", books >= 30, oldBooks >= 30, books, 30, "livros", missing(books, 30, "livros"));
+  for (const [id, groupBooks, groupUnit, title, desc, shortDesc] of [
+    ["grupo-paulo", 14, "cartas de Paulo", "Amigo por correspondência", "Você leu todas as cartas de Paulo!", "Cartas de Paulo"],
+    ["grupo-poeticos", 5, "livros poéticos", "Poeta", "Você leu todos os livros poéticos!", "Livros poéticos"],
+    ["grupo-realeza", 6, "livros de Samuel, Reis e Crônicas", "Realeza", "Você terminou a leitura dos livros: Samuel, Reis e Crônicas.", "Samuel, Reis e Crônicas"],
+    ["grupo-profetas", 12, "profetas menores", "Profetas menores", "Você terminou a leitura de todos os profetas menores!", "Profetas menores"],
+    ["grupo-evangelhos", 4, "evangelhos", "Evangelista", "Você estudou profundamente todos os quatro evangelhos!", "4 evangelhos"],
+    ["grupo-hebraico", 39, "livros hebraicos", "Erudito hebraico", "Você leu todas as Escrituras Hebraico-Aramaicas!", "Escrituras Hebraicas"],
+    ["grupo-grego", 27, "livros gregos", "Erudito grego", "Você leu todas as Escrituras Gregas Cristãs!", "Escrituras Gregas"]]) {
+    add(id, "Grupos de livros", title, desc, shortDesc, completed >= 1, completed >= 1,
+      completed >= 1 ? groupBooks : 0, groupBooks, groupUnit,
+      "Termine a Bíblia inteira uma vez pra conquistar esta medalha.");
   }
-  add("biblia-1", "Bíblia inteira", "Estudante diligente", "Você leu a Bíblia inteira!", "Bíblia inteira", completed >= 1, completed >= 1);
-  add("biblia-ano", "Bíblia inteira", "Mestre da Bíblia", "Você leu a Bíblia inteira em um ano!", "Inteira em 1 ano", completed >= 1, completed >= 1);
-  add("biblia-rapido", "Bíblia inteira", "Leitor rápido", "Você leu a Bíblia toda em 6 meses!", "Inteira em 6 meses", fastReader, false);
-  add("biblia-juntos", "Bíblia inteira", "Juntos até o fim", "Você leu a Bíblia toda com alguém!", "Bíblia toda com alguém", !!sharedProgramCompleted, false);
-  add("biblia-10", "Bíblia inteira", "10 vezes a Bíblia", "Você leu a Bíblia inteira 10 vezes!", "10 vezes", completed >= 10, completed >= 10);
-  add("biblia-20", "Bíblia inteira", "20 vezes a Bíblia", "Você leu a Bíblia inteira 20 vezes!", "20 vezes", completed >= 20, completed >= 20);
-  add("biblia-30", "Bíblia inteira", "30 vezes a Bíblia", "Você leu a Bíblia inteira 30 vezes!", "30 vezes", completed >= 30, completed >= 30);
-  add("biblia-40", "Bíblia inteira", "40 vezes a Bíblia", "Você leu a Bíblia inteira 40 vezes!", "40 vezes", completed >= 40, completed >= 40);
-  add("dias-30", "Total de dias de leitura", "Ótima conquista!", "Que grande conquista! Você já leu por 30 dias!", "30 dias", totalDays >= 30, oldTotal >= 30);
-  add("dias-100", "Total de dias de leitura", "Campeão da leitura", "Continue assim! Você já leu por 100 dias!", "100 dias", totalDays >= 100, oldTotal >= 100);
-  add("dias-500", "Total de dias de leitura", "Herói espiritual", "Você é um herói! 500 dias de leitura da Bíblia!", "500 dias", totalDays >= 500, oldTotal >= 500);
-  add("dias-1000", "Total de dias de leitura", "Fé invencível", "Você alcançou 1000 dias em sua leitura da Bíblia!", "1.000 dias", totalDays >= 1000, oldTotal >= 1000);
-  add("dias-5000", "Total de dias de leitura", "Fenômeno espiritual", "Você é um fenômeno espiritual! 5000 dias de leitura da Bíblia!", "5.000 dias", totalDays >= 5000, oldTotal >= 5000);
+  add("biblia-1", "Bíblia inteira", "Estudante diligente", "Você leu a Bíblia inteira!", "Bíblia inteira", completed >= 1, completed >= 1, Math.min(completed, 1), 1, "leitura completa",
+    "Termine a Bíblia inteira uma vez pra conquistar esta medalha.");
+  add("biblia-ano", "Bíblia inteira", "Mestre da Bíblia", "Você leu a Bíblia inteira em um ano!", "Inteira em 1 ano", completed >= 1, completed >= 1, Math.min(completed, 1), 1, "leitura em 1 ano",
+    "Termine a Bíblia inteira em um ano pra conquistar esta medalha.");
+  add("biblia-rapido", "Bíblia inteira", "Leitor rápido", "Você leu a Bíblia toda em 6 meses!", "Inteira em 6 meses", fastReader, false, fastReader ? 1 : 0, 1, "leitura em 6 meses",
+    "Termine a Bíblia inteira em até 6 meses pra conquistar esta medalha.");
+  add("biblia-juntos", "Bíblia inteira", "Juntos até o fim", "Você leu a Bíblia toda com alguém!", "Bíblia toda com alguém", !!sharedProgramCompleted, false,
+    sharedProgramCompleted ? 1 : 0, 1, "leitura com alguém",
+    "Termine um programa compartilhado da Bíblia inteira pra conquistar esta medalha.");
+  add("biblia-10", "Bíblia inteira", "10 vezes a Bíblia", "Você leu a Bíblia inteira 10 vezes!", "10 vezes", completed >= 10, completed >= 10, completed, 10, "leituras completas",
+    missing(completed, 10, "leituras completas"));
+  add("biblia-20", "Bíblia inteira", "20 vezes a Bíblia", "Você leu a Bíblia inteira 20 vezes!", "20 vezes", completed >= 20, completed >= 20, completed, 20, "leituras completas",
+    missing(completed, 20, "leituras completas"));
+  add("biblia-30", "Bíblia inteira", "30 vezes a Bíblia", "Você leu a Bíblia inteira 30 vezes!", "30 vezes", completed >= 30, completed >= 30, completed, 30, "leituras completas",
+    missing(completed, 30, "leituras completas"));
+  add("biblia-40", "Bíblia inteira", "40 vezes a Bíblia", "Você leu a Bíblia inteira 40 vezes!", "40 vezes", completed >= 40, completed >= 40, completed, 40, "leituras completas",
+    missing(completed, 40, "leituras completas"));
+  add("dias-30", "Total de dias de leitura", "Ótima conquista!", "Que grande conquista! Você já leu por 30 dias!", "30 dias", totalDays >= 30, oldTotal >= 30, totalDays, 30, "dias de leitura",
+    missing(totalDays, 30, "dias de leitura"));
+  add("dias-100", "Total de dias de leitura", "Campeão da leitura", "Continue assim! Você já leu por 100 dias!", "100 dias", totalDays >= 100, oldTotal >= 100, totalDays, 100, "dias de leitura",
+    missing(totalDays, 100, "dias de leitura"));
+  add("dias-500", "Total de dias de leitura", "Herói espiritual", "Você é um herói! 500 dias de leitura da Bíblia!", "500 dias", totalDays >= 500, oldTotal >= 500, totalDays, 500, "dias de leitura",
+    missing(totalDays, 500, "dias de leitura"));
+  add("dias-1000", "Total de dias de leitura", "Fé invencível", "Você alcançou 1000 dias em sua leitura da Bíblia!", "1.000 dias", totalDays >= 1000, oldTotal >= 1000, totalDays, 1000, "dias de leitura",
+    missing(totalDays, 1000, "dias de leitura"));
+  add("dias-5000", "Total de dias de leitura", "Fenômeno espiritual", "Você é um fenômeno espiritual! 5000 dias de leitura da Bíblia!", "5.000 dias", totalDays >= 5000, oldTotal >= 5000, totalDays, 5000, "dias de leitura",
+    missing(totalDays, 5000, "dias de leitura"));
   return { completed, totalDays, currentStreak: current, bestStreak: best,
     booksDone: books, firstReadingDate, items, legacyUnlockedIds };
 }

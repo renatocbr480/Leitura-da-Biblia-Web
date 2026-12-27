@@ -67,7 +67,8 @@ const commentDrafts = {};
 function emptyState() {
   return { programs: [], marks: {}, comments: {}, userDoc: null,
     watermarks: {}, pending: [], pendingLeave: [], lastSync: 0, settings: {}, fontSize: 18,
-    opSeq: 0, achSeen: null, achPending: [], achAutoRegistered: [] };
+    opSeq: 0, achSeen: null, achPending: [], achAutoRegistered: [],
+    achDates: {} };
 }
 function stateKey(uid) { return "lb-web-state-" + uid; }
 function loadState(uid) {
@@ -1386,6 +1387,13 @@ function checkAchievements() {
       const fresh = LB.newlyUnlocked(stats.items,
         new Set(state.achSeen), state.achPending);
       if (fresh.length) {
+        /* Data do desbloqueio pro certificado (v2.60): só daqui
+           pra frente; conquista antiga sem registro mostra "—",
+           sem inventar data. */
+        if (!state.achDates || typeof state.achDates !== "object")
+          state.achDates = {};
+        for (const id of fresh)
+          if (!state.achDates[id]) state.achDates[id] = LB.todayLocal();
         state.achPending.push(...fresh);
         state.achSeen.push(...fresh);
         saveState();
@@ -1393,6 +1401,35 @@ function checkAchievements() {
     }
   } catch (e) { /* conquista nunca derruba a tela */ }
   checkingAchievements = false;
+}
+/* Caixa da conquista estilo certificado (v2.60, Ideia 3 aprovada
+   pelo Renato em 26/12/2026): cartão creme no claro e escuro
+   elegante no escuro, borda dourada dupla, medalha, título,
+   frase de parabéns e três números — progresso real, data da
+   conquista (quando registrada) e porcentagem. Apagada:
+   certificado cinza com o que falta. Só aparência da caixa. */
+function achievementCertificateHtml(a) {
+  const dateIso = a.unlocked && state.achDates ? state.achDates[a.id] : null;
+  const date = dateIso ? LB.formatReadingDate(dateIso) : "—";
+  const num = (value, label) => `<div class="cert-num">
+      <span class="cert-num-v">${esc(value)}</span>
+      <span class="cert-num-l">${esc(label)}</span></div>`;
+  return `<div class="cert ${a.unlocked ? "" : "locked"}">
+    <div class="cert-inner">
+      <p class="cert-caps">Certificado de leitura</p>
+      <div class="cert-medal">${a.unlocked ? "🏅" : "⚪"}</div>
+      <h3 class="cert-title">${esc(a.title)}</h3>
+      <p class="cert-desc">${esc(a.desc)}</p>
+      <p class="cert-phrase">${a.unlocked
+        ? "Parabéns! Conquista desbloqueada ✓" : esc(a.missingText)}</p>
+      <div class="cert-nums">
+        ${num(a.progressCurrent + " de " + a.progressTarget, a.progressUnit)}
+        ${num(date, "data da conquista")}
+        ${num(a.progressPercent + "%", "do critério")}
+      </div>
+    </div></div>
+    <div class="dlg-actions"><button class="btn small"
+      data-action="dlg-close">Fechar</button></div>`;
 }
 function achievementBannerHtml() {
   if (!state || !Array.isArray(state.achPending)
@@ -1983,10 +2020,7 @@ document.addEventListener("click", async e => {
     }
     else if (action === "ach-tile") {
       const item = achievementStats().items.find(i => i.id === id);
-      if (item) showDialog(`<h3>${item.unlocked ? "🏅" : "⚪"} ${esc(item.title)}</h3>
-        <p>${esc(item.desc)}</p>
-        <p class="muted">${item.unlocked ? "Conquista desbloqueada ✓" : "Ainda não conquistada."}</p>
-        <div class="dlg-actions"><button class="btn small" data-action="dlg-close">Fechar</button></div>`);
+      if (item) showDialog(achievementCertificateHtml(item));
     }
     else if (action === "sync") { syncbar("Sincronizando…"); await syncNow(true); }
     else if (action === "read") { readingCtx = { cloudId: id, date }; go("reading"); window.scrollTo(0, 0); ensureBible(); }
