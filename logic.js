@@ -531,14 +531,29 @@ function achievementsCompute({ markDays, markedDaysSum, firstProgramMarkDays,
   add("biblia-juntos", "Bíblia inteira", "Juntos até o fim", "Você leu a Bíblia toda com alguém!", "Bíblia toda com alguém", !!sharedProgramCompleted, false,
     sharedProgramCompleted ? 1 : 0, 1, "leitura com alguém",
     "Termine um programa compartilhado da Bíblia inteira pra conquistar esta medalha.");
-  add("biblia-10", "Bíblia inteira", "10 vezes a Bíblia", "Você leu a Bíblia inteira 10 vezes!", "10 vezes", completed >= 10, completed >= 10, completed, 10, "leituras completas",
-    missing(completed, 10, "leituras completas"));
-  add("biblia-20", "Bíblia inteira", "20 vezes a Bíblia", "Você leu a Bíblia inteira 20 vezes!", "20 vezes", completed >= 20, completed >= 20, completed, 20, "leituras completas",
-    missing(completed, 20, "leituras completas"));
-  add("biblia-30", "Bíblia inteira", "30 vezes a Bíblia", "Você leu a Bíblia inteira 30 vezes!", "30 vezes", completed >= 30, completed >= 30, completed, 30, "leituras completas",
-    missing(completed, 30, "leituras completas"));
-  add("biblia-40", "Bíblia inteira", "40 vezes a Bíblia", "Você leu a Bíblia inteira 40 vezes!", "40 vezes", completed >= 40, completed >= 40, completed, 40, "leituras completas",
-    missing(completed, 40, "leituras completas"));
+  /* Tema de crescimento (v2.61, escolhido pelo Renato em
+     26/12/2026): só título e mensagem, critério igual. */
+  const missingGrowth = (current, target, goal) => {
+    const left = Math.max(0, target - current);
+    return (left === 1 ? "Falta 1 leitura completa"
+      : "Faltam " + left + " leituras completas") + " pra " + goal + ".";
+  };
+  add("biblia-10", "Bíblia inteira", "Raízes profundas",
+    "Você leu a Bíblia inteira 10 vezes! Como uma árvore bem plantada, suas raízes na Palavra de Jeová estão cada vez mais profundas. Que ele continue abençoando sua perseverança.",
+    "10 vezes", completed >= 10, completed >= 10, completed, 10, "leituras completas",
+    missingGrowth(completed, 10, "aprofundar suas raízes na Palavra"));
+  add("biblia-20", "Bíblia inteira", "Crescendo na Palavra",
+    "Vinte vezes pela Bíblia inteira! Sua leitura continua crescendo, fortalecida pela Palavra de Jeová. Continue firme, dia após dia.",
+    "20 vezes", completed >= 20, completed >= 20, completed, 20, "leituras completas",
+    missingGrowth(completed, 20, "continuar crescendo na Palavra"));
+  add("biblia-30", "Bíblia inteira", "Fruto abundante",
+    "Trinta leituras completas! A Palavra de Jeová tem produzido fruto abundante na sua vida. Que ele continue abençoando sua constância.",
+    "30 vezes", completed >= 30, completed >= 30, completed, 30, "leituras completas",
+    missingGrowth(completed, 30, "colher esse fruto abundante"));
+  add("biblia-40", "Bíblia inteira", "Árvore frondosa",
+    "Quarenta vezes pela Bíblia inteira! Como uma árvore frondosa, sua vida tem sido fortalecida e abrigada pela Palavra de Jeová. Que ele continue guiando seus passos.",
+    "40 vezes", completed >= 40, completed >= 40, completed, 40, "leituras completas",
+    missingGrowth(completed, 40, "se tornar essa árvore frondosa"));
   add("dias-30", "Total de dias de leitura", "Ótima conquista!", "Que grande conquista! Você já leu por 30 dias!", "30 dias", totalDays >= 30, oldTotal >= 30, totalDays, 30, "dias de leitura",
     missing(totalDays, 30, "dias de leitura"));
   add("dias-100", "Total de dias de leitura", "Campeão da leitura", "Continue assim! Você já leu por 100 dias!", "100 dias", totalDays >= 100, oldTotal >= 100, totalDays, 100, "dias de leitura",
