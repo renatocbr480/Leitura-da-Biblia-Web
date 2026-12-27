@@ -179,7 +179,11 @@ label.flabel{display:block;font-size:13px;font-weight:750;color:var(--muted);mar
 #syncbar{position:fixed;top:0;left:0;right:0;text-align:center;font-size:13px;font-weight:700;padding:7px;background:#fff8e1;color:#7a5200;z-index:50;border-bottom:1px solid var(--line)}
 #syncbar.ok{background:#e4f5e4;color:#1e6b24}
 #syncbar.err{background:#fdecea;color:#b42318}
-dialog{border:0;border-radius:22px;padding:22px;width:min(92vw,460px);max-height:88vh;overflow:auto;color:var(--ink)}
+/* diálogos harmonizados com o tema (v2.58): fundo do cartão,
+   caixinhas um tom acima e placeholder legível */
+dialog{border:1px solid var(--line);border-radius:22px;padding:22px;width:min(92vw,460px);max-height:88vh;overflow:auto;background:var(--card);color:var(--ink)}
+dialog input.field,dialog select.field,dialog textarea.note{background:var(--soft)}
+input.field::placeholder,textarea.note::placeholder{color:var(--muted);opacity:1}
 dialog::backdrop{background:#1e1b3a66}
 dialog h3{margin:0 0 6px;font-size:19px}
 .dlg-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
@@ -197,7 +201,7 @@ dialog h3{margin:0 0 6px;font-size:19px}
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-<script src="logic.js?v=13"></script>
-<script src="app.js?v=13"></script>
+<script src="logic.js?v=14"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>
