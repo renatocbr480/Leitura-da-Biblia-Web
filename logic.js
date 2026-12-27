@@ -459,15 +459,25 @@ function achievementsCompute({ markDays, markedDaysSum, firstProgramMarkDays,
   const days = new Set();
   for (const d of markDays || []) if (d && d <= today) days.add(d);
   let firstReadingDate = null, fastReader = false;
+  /* Dias só do período registrado (leitura diária presumida):
+     data derivada deles é calculada (≈), v2.62. */
+  const registryDays = new Set(), readingEnds = [];
+  let fastReaderEnd = null;
   for (const r of readings) {
     const start = parseReadingDate(r.start), end = parseReadingDate(r.end);
     if (start && (!firstReadingDate || start < firstReadingDate)) firstReadingDate = start;
-    if (withinSixMonths(start, end)) fastReader = true;
+    if (withinSixMonths(start, end)) {
+      fastReader = true;
+      if (end && (!fastReaderEnd || end < fastReaderEnd)) fastReaderEnd = end;
+    }
+    if (end) readingEnds.push(end);
     if (start && end && end >= start) {
       const capped = end > today ? today : end;
       const span = diffDays(start, capped);
       if (span >= 0 && span <= 20000) {
-        for (let d = start; d <= capped; d = addDays(d, 1)) days.add(d);
+        for (let d = start; d <= capped; d = addDays(d, 1)) {
+          days.add(d); registryDays.add(d);
+        }
       }
     }
   }
@@ -487,6 +497,64 @@ function achievementsCompute({ markDays, markedDaysSum, firstProgramMarkDays,
     return (left === 1 ? "Falta " : "Faltam ") + left + " " + unit
       + " pra conquistar esta medalha.";
   };
+  /* Datas das conquistas calculadas dos dados (v2.62, ideia do
+     Renato em 27/12/2026), igual ao Android: sequência no dia em
+     que o trecho contínuo atingiu o critério; total de dias no
+     dia em que a contagem acumulada atingiu o número; Bíblia
+     inteira/vezes no término da leitura completa correspondente;
+     livros/grupos no término da primeira leitura completa (ou na
+     marcação em que a estimativa de livros fechou). Sem dado que
+     sustente, sem data — nunca inventa. */
+  const unlockDates = {}, estimatedDates = new Set();
+  const sortedDays = [...days].sort();
+  const registryOnly = new Set([...registryDays]
+    .filter(d => !(markDays && markDays.has(d))));
+  const streakDate = n => {
+    let runStart = null, previous = null, run = 0;
+    for (const d of sortedDays) {
+      if (previous && diffDays(previous, d) === 1) run++;
+      else { runStart = d; run = 1; }
+      if (run >= n) return addDays(runStart, n - 1);
+      previous = d;
+    }
+    return null;
+  };
+  for (const n of [3, 7, 14, 30, 90, 180, 365, 730]) {
+    const date = streakDate(n);
+    if (date) {
+      unlockDates["seq-" + n] = date;
+      for (let d = addDays(date, -(n - 1)); d <= date; d = addDays(d, 1))
+        if (registryOnly.has(d)) { estimatedDates.add("seq-" + n); break; }
+    }
+  }
+  for (const n of [30, 100, 500, 1000, 5000]) {
+    if (sortedDays.length >= n) {
+      unlockDates["dias-" + n] = sortedDays[n - 1];
+      if (sortedDays.slice(0, n).some(d => registryOnly.has(d)))
+        estimatedDates.add("dias-" + n);
+    }
+  }
+  readingEnds.sort();
+  const firstEnd = readingEnds.length ? readingEnds[0] : null;
+  if (firstEnd) for (const id of ["biblia-1", "biblia-ano", "grupo-paulo",
+      "grupo-poeticos", "grupo-realeza", "grupo-profetas",
+      "grupo-evangelhos", "grupo-hebraico", "grupo-grego"])
+    unlockDates[id] = firstEnd;
+  if (fastReaderEnd) unlockDates["biblia-rapido"] = fastReaderEnd;
+  for (const n of [10, 20, 30, 40])
+    if (readingEnds.length >= n) unlockDates["biblia-" + n] = readingEnds[n - 1];
+  for (const n of [1, 5, 10, 20, 30]) {
+    if (completed >= 1) {
+      if (firstEnd) unlockDates["livros-" + n] = firstEnd;
+    } else if (firstProgramMarkDays) {
+      const firstSorted = [...firstProgramMarkDays]
+        .filter(d => d && d <= today).sort();
+      if (firstSorted.length >= n * 12) {
+        unlockDates["livros-" + n] = firstSorted[n * 12 - 1];
+        estimatedDates.add("livros-" + n);
+      }
+    }
+  }
   const add = (id, section, title, desc, shortDesc, unlocked, legacy,
       progressCurrent, progressTarget, progressUnit, missingText) => {
     const target = Math.max(1, progressTarget || 1);
@@ -494,6 +562,9 @@ function achievementsCompute({ markDays, markedDaysSum, firstProgramMarkDays,
     items.push({ id, section, title, desc, shortDesc, unlocked,
       progressCurrent: current, progressTarget: target,
       progressUnit, missingText,
+      unlockDate: unlocked ? (unlockDates[id] || null) : null,
+      unlockDateEstimated: !!(unlocked && unlockDates[id]
+        && estimatedDates.has(id)),
       progressPercent: Math.round(100 * current / target) });
     if (legacy) legacyUnlockedIds.add(id);
   };

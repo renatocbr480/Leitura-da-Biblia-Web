@@ -1409,8 +1409,20 @@ function checkAchievements() {
    conquista (quando registrada) e porcentagem. Apagada:
    certificado cinza com o que falta. Só aparência da caixa. */
 function achievementCertificateHtml(a) {
-  const dateIso = a.unlocked && state.achDates ? state.achDates[a.id] : null;
-  const date = dateIso ? LB.formatReadingDate(dateIso) : "—";
+  /* Data da conquista (v2.62): calculada dos dados quando der
+     (com "≈" e "data calculada" se veio de período registrado/
+     estimativa), senão a registrada pelo banner; valendo a mais
+     antiga das duas. */
+  const recorded = a.unlocked && state.achDates ? state.achDates[a.id] : null;
+  const calculated = a.unlocked ? a.unlockDate : null;
+  let shown = recorded, shownEstimated = false;
+  if (calculated && (!recorded || calculated <= recorded)) {
+    shown = calculated;
+    shownEstimated = !!a.unlockDateEstimated;
+  }
+  const date = shown
+    ? (shownEstimated ? "≈ " : "") + LB.formatReadingDate(shown) : "—";
+  const dateLabel = shownEstimated ? "data calculada" : "data da conquista";
   const num = (value, label) => `<div class="cert-num">
       <span class="cert-num-v">${esc(value)}</span>
       <span class="cert-num-l">${esc(label)}</span></div>`;
@@ -1424,7 +1436,7 @@ function achievementCertificateHtml(a) {
         ? "Parabéns! Conquista desbloqueada ✓" : esc(a.missingText)}</p>
       <div class="cert-nums">
         ${num(a.progressCurrent + " de " + a.progressTarget, a.progressUnit)}
-        ${num(date, "data da conquista")}
+        ${num(date, dateLabel)}
         ${num(a.progressPercent + "%", "do critério")}
       </div>
     </div></div>
