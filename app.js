@@ -332,7 +332,8 @@ async function fetchSub(p, sub, incremental, ctx) {
       const list = ctx.state.comments[p.cloudId] || (ctx.state.comments[p.cloudId] = []);
       const i = list.findIndex(c => c.date === d.date && c.authorUid === d.authorUid);
       const entry = { date: d.date, authorUid: d.authorUid, authorName: d.authorName || "",
-        reference: d.reference || "", text: d.text || "", deleted: !!d.deleted, updatedAt: d.updatedAt || 0 };
+        reference: d.reference || "", text: d.text || "", verseText: d.verseText || "",
+        deleted: !!d.deleted, updatedAt: d.updatedAt || 0 };
       if (i >= 0) { if ((list[i].updatedAt || 0) <= entry.updatedAt) list[i] = entry; }
       else list.push(entry);
     }
@@ -559,7 +560,8 @@ function opTarget(op, ctx) {
   if (op.kind === "comment") return [db.collection("leituraBibliaPrograms").doc(op.cloudId)
     .collection("comments").doc(op.date + "_" + ctx.uid),
     { date: op.date, authorUid: ctx.uid, authorName: ctx.user.name || "",
-      reference: op.reference || "", text: op.text || "", deleted: !!op.deleted,
+      reference: op.reference || "", text: op.text || "",
+      verseText: op.verseText || "", deleted: !!op.deleted,
       updatedAt: now, updatedBy: ctx.uid }];
   if (op.kind === "program") return [db.collection("leituraBibliaPrograms").doc(op.cloudId),
     Object.assign({}, op.fields, { updatedAt: now, updatedBy: ctx.uid })];
@@ -653,17 +655,19 @@ function toggleMark(p, date, together) {
   if (togetherRemoved) writeOp({ id: "mark:" + p.cloudId + ":" + date + ":together",
     kind: "mark", cloudId: p.cloudId, date, markUid: "together", read: false, prev: true });
 }
-function saveComment(p, date, text, reference) {
+function saveComment(p, date, text, reference, verseText) {
   const list = state.comments[p.cloudId] || (state.comments[p.cloudId] = []);
   const i = list.findIndex(c => c.date === date && c.authorUid === user.uid);
   const prev = i >= 0 ? snap(list[i]) : null;
   const entry = { date, authorUid: user.uid, authorName: user.name || "",
-    reference: reference || "", text: text || "", deleted: !text, updatedAt: Date.now() };
+    reference: reference || "", text: text || "",
+    verseText: text ? (verseText || "") : "", deleted: !text, updatedAt: Date.now() };
   if (i >= 0) list[i] = entry; else list.push(entry);
   delete commentDrafts[p.cloudId + "|" + date];
   saveState(); render();
   writeOp({ id: "comment:" + p.cloudId + ":" + date, kind: "comment", cloudId: p.cloudId,
-    date, text: entry.text, reference: entry.reference, deleted: entry.deleted, prev });
+    date, text: entry.text, reference: entry.reference,
+    verseText: entry.verseText, deleted: entry.deleted, prev });
   toast(text ? "Comentário guardado 💭" : "Comentário excluído.");
 }
 async function createProgram({ name, years, startChapter, startDate, shared }) {
@@ -1214,6 +1218,36 @@ function bibleGateHtml() {
     <p class="muted" id="bible-progress">${esc(bibleProgress || "Só na primeira vez; depois fica guardada aqui.")}</p>
     <div class="bar"><i id="bible-bar" style="width:${bibleBarPct}%"></i></div></section>`;
 }
+/* Versículos da reflexão: guardados na íntegra; comentário antigo,
+   que só tinha a referência, resolve o texto na Bíblia do aparelho. */
+function resolveReflectionVerses(reference) {
+  if (!bible) return [];
+  const out = [];
+  for (const [chapter, verse] of LB.parseReflectionReference(reference)) {
+    const text = String(chapterVerses(chapter)[verse - 1] || "").trim();
+    if (text) out.push({ chapter, verse, text });
+  }
+  return LB.sortReflectionVerses(out);
+}
+function versesForComment(c) {
+  const stored = LB.parseStoredReflectionVerses(c.verseText || "");
+  return stored.length ? stored : resolveReflectionVerses(c.reference || "");
+}
+/* Quadrado aprovado: referência, versículos na íntegra com número em
+   destaque, linha, reflexão — quebra de linha, sem rolar pro lado. */
+function reflectionBoxHtml(reference, verses, heading, reflection) {
+  const ref = (reference || "").trim() || LB.reflectionReference(verses || []);
+  let html = `<div class="reflection-box">`;
+  if (ref) html += `<div class="ref">📖 ${esc(ref)}</div>`;
+  for (const v of LB.sortReflectionVerses(verses || [])) {
+    html += `<p class="verse-line"><b>${v.verse}</b>&nbsp;&nbsp;${esc(v.text)}</p>`;
+  }
+  if (reflection && reflection.trim()) {
+    html += `<hr><div class="heading">${esc(heading || "💭 Minha reflexão")}</div>`
+      + `<div class="reflection">${esc(reflection.trim())}</div>`;
+  }
+  return html + "</div>";
+}
 function readingHtml() {
   const p = programById(readingCtx.cloudId);
   if (!p) { screen = "home"; return homeHtml(); }
@@ -1225,6 +1259,10 @@ function readingHtml() {
   const readers = otherReaders(p, date);
   const draft = commentDrafts[p.cloudId + "|" + date] || {};
   const myComment = commentsOf(p.cloudId, date).find(c => c.authorUid === user.uid);
+  const selectedVerses = draft.verseText !== undefined
+    ? LB.parseStoredReflectionVerses(draft.verseText)
+    : myComment ? versesForComment(myComment) : [];
+  const selectedKeys = new Set(selectedVerses.map(v => v.chapter + ":" + v.verse));
   let html = header(p.name, fmtBR(date) + (date === today ? " · hoje" : ""));
   html += `<div class="read-tools">
     <button class="circle" data-action="copy" data-id="${esc(p.cloudId)}" data-date="${date}" aria-label="Copiar leitura para ouvir, sem os números dos versículos">📋</button>
@@ -1246,7 +1284,11 @@ function readingHtml() {
       for (let v = from; v <= to && v <= verses.length; v++) {
         const text = String(verses[v - 1] || "").trim();
         if (!text) continue;
-        html += `<p><span class="vnum">${v}</span>${esc(text)}</p>`;
+        const attached = selectedKeys.has(ch + ":" + v);
+        html += `<p class="verse${attached ? " hl" : ""}" data-action="verse-toggle"`
+          + ` data-id="${esc(p.cloudId)}" data-date="${date}" data-chapter="${ch}"`
+          + ` data-verse="${v}" title="Toque para anexar à reflexão">`
+          + `<span class="vnum">${v}</span>${esc(text)}</p>`;
       }
       html += "</article>";
     }
@@ -1259,13 +1301,20 @@ function readingHtml() {
   html += `<section class="card"><p class="bold" style="margin-top:0">O que achei interessante hoje 💭</p>`;
   for (const c of commentsOf(p.cloudId, date)) {
     if (c.authorUid === user.uid) continue;
-    html += `<div class="comment"><div class="who">${esc(c.authorName || memberName(p, c.authorUid))}</div>
-      ${c.reference ? `<div class="muted small">📌 ${esc(c.reference)}</div>` : ""}
-      <div>${esc(c.text).replace(/\n/g, "<br>")}</div></div>`;
+    const who = c.authorName || memberName(p, c.authorUid);
+    html += `<div class="who bold" style="margin-top:10px">💭 ${esc(who)}</div>`
+      + reflectionBoxHtml(c.reference, versesForComment(c),
+          "💭 Reflexão de " + who, c.text);
+  }
+  if (selectedVerses.length) {
+    html += reflectionBoxHtml(LB.reflectionReference(selectedVerses),
+      selectedVerses, "", "");
+  } else if (myComment && myComment.reference) {
+    html += reflectionBoxHtml(myComment.reference, [], "", "");
   }
   html += `<textarea class="note" id="comment-text" placeholder="Escreva o seu comentário…">${esc(draft.text ?? (myComment ? myComment.text : ""))}</textarea>
     <div class="row" style="margin-top:10px">
-      <input class="field grow" id="comment-ref" placeholder="Referência (opcional)" value="${esc(draft.reference ?? (myComment ? myComment.reference : ""))}">
+      <input class="field grow" id="comment-ref" placeholder="Referência (opcional)" value="${esc(draft.reference ?? (selectedVerses.length ? LB.reflectionReference(selectedVerses) : (myComment ? myComment.reference : "")))}">
       <button class="btn small" data-action="comment-save" data-id="${esc(p.cloudId)}" data-date="${date}">Guardar</button>
       ${myComment ? `<button class="btn danger small" data-action="comment-delete" data-id="${esc(p.cloudId)}" data-date="${date}">Excluir</button>` : ""}
     </div></section>`;
@@ -1875,7 +1924,10 @@ function render() {
   const ct = $("#comment-text");
   if (ct && readingCtx) ct.addEventListener("input", () => {
     const key = readingCtx.cloudId + "|" + readingCtx.date;
-    commentDrafts[key] = { text: ct.value, reference: ($("#comment-ref") || {}).value || "" };
+    const prevDraft = commentDrafts[key] || {};
+    commentDrafts[key] = { text: ct.value,
+      reference: ($("#comment-ref") || {}).value || "",
+      verseText: prevDraft.verseText };
   });
 }
 function quickStep() {
@@ -2148,8 +2200,44 @@ document.addEventListener("click", async e => {
       state.fontSize = Math.max(14, Math.min(30, state.fontSize + (action === "font-plus" ? 1 : -1)));
       saveState(); render(); pushUserDoc(prev);
     }
+    else if (action === "verse-toggle") {
+      const chapter = Number(el.dataset.chapter), verse = Number(el.dataset.verse);
+      const key = p.cloudId + "|" + date;
+      const draftNow = commentDrafts[key] || {};
+      const myNow = commentsOf(p.cloudId, date).find(c => c.authorUid === user.uid);
+      let verses = draftNow.verseText !== undefined
+        ? LB.parseStoredReflectionVerses(draftNow.verseText)
+        : myNow ? versesForComment(myNow) : [];
+      const exists = verses.some(v => v.chapter === chapter && v.verse === verse);
+      if (exists) verses = verses.filter(v => !(v.chapter === chapter && v.verse === verse));
+      else {
+        const text = String(chapterVerses(chapter)[verse - 1] || "").trim();
+        if (text) verses.push({ chapter, verse, text });
+      }
+      verses = LB.sortReflectionVerses(verses);
+      commentDrafts[key] = {
+        text: ($("#comment-text") || {}).value ?? draftNow.text ?? (myNow ? myNow.text : ""),
+        reference: LB.reflectionReference(verses),
+        verseText: LB.serializeReflectionVerses(verses) };
+      render();
+      toast(exists ? LB.chapterName(chapter) + ":" + verse + " tirado da reflexão."
+        : "📌 " + LB.chapterName(chapter) + ":" + verse + " anexado à reflexão do dia.");
+    }
     else if (action === "comment-save") {
-      saveComment(p, date, $("#comment-text").value.trim(), $("#comment-ref").value.trim());
+      const typedRef = $("#comment-ref").value.trim();
+      const draftNow = commentDrafts[p.cloudId + "|" + date] || {};
+      const myNow = commentsOf(p.cloudId, date).find(c => c.authorUid === user.uid);
+      let verseText = "";
+      if (draftNow.verseText !== undefined
+          && typedRef === LB.reflectionReference(
+              LB.parseStoredReflectionVerses(draftNow.verseText))) {
+        verseText = draftNow.verseText;
+      } else if (myNow && typedRef === myNow.reference && myNow.verseText) {
+        verseText = myNow.verseText;
+      } else {
+        verseText = LB.serializeReflectionVerses(resolveReflectionVerses(typedRef));
+      }
+      saveComment(p, date, $("#comment-text").value.trim(), typedRef, verseText);
     }
     else if (action === "comment-delete") {
       if (confirm("Excluir o seu comentário deste dia?")) saveComment(p, date, "", "");

@@ -938,6 +938,77 @@ function isTransientSyncError(e) {
     || code.includes("network") || code.includes("internal");
 }
 
+
+/* Reflexão com versículos na íntegra: guarda referência E texto
+   completo de cada versículo marcado (um ou vários), mesmo formato
+   do Android: uma linha "capítuloGlobal|versículo|texto" por versículo. */
+function sortReflectionVerses(verses) {
+  const seen = new Set(), out = [];
+  for (const v of verses || []) {
+    if (!v || !String(v.text || "").trim()) continue;
+    const key = v.chapter + ":" + v.verse;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ chapter: v.chapter, verse: v.verse,
+      text: String(v.text).trim().replace(/\s+/g, " ") });
+  }
+  return out.sort((a, b) => a.chapter - b.chapter || a.verse - b.verse);
+}
+function serializeReflectionVerses(verses) {
+  return sortReflectionVerses(verses)
+    .map(v => v.chapter + "|" + v.verse + "|" + v.text).join("\n");
+}
+function parseStoredReflectionVerses(raw) {
+  const out = [];
+  for (const line of String(raw || "").split("\n")) {
+    const parts = line.split("|");
+    if (parts.length < 3) continue;
+    const chapter = parseInt(parts[0], 10), verse = parseInt(parts[1], 10);
+    if (Number.isNaN(chapter) || Number.isNaN(verse)) continue;
+    out.push({ chapter, verse, text: parts.slice(2).join("|") });
+  }
+  return sortReflectionVerses(out);
+}
+function reflectionReference(verses) {
+  const list = sortReflectionVerses(verses);
+  const groups = [];
+  for (const v of list) {
+    const last = groups[groups.length - 1];
+    if (last && last.chapter === v.chapter) last.verses.push(v.verse);
+    else groups.push({ chapter: v.chapter, verses: [v.verse] });
+  }
+  return groups.map(g => chapterName(g.chapter) + ":" + g.verses.join(", ")).join("; ");
+}
+function parseReflectionReference(reference) {
+  const out = [];
+  for (const chunk of String(reference || "").split(";")) {
+    const part = chunk.trim(), colon = part.lastIndexOf(":");
+    if (colon < 0) continue;
+    const head = part.slice(0, colon).trim(), tail = part.slice(colon + 1).trim();
+    const space = head.lastIndexOf(" ");
+    if (space < 0) continue;
+    const book = head.slice(0, space).trim();
+    const chapter = parseInt(head.slice(space + 1), 10);
+    const bookIndex = BOOKS.findIndex(b => b.toLowerCase() === book.toLowerCase());
+    if (bookIndex < 0 || !(chapter >= 1) || chapter > CHAPTERS[bookIndex]) continue;
+    const global = globalChapter(bookIndex, chapter);
+    for (const piece of tail.split(",")) {
+      const p = piece.trim().replace(/[–—]/g, "-");
+      if (!p) continue;
+      const dash = p.indexOf("-");
+      if (dash > 0) {
+        const from = parseInt(p.slice(0, dash), 10), to = parseInt(p.slice(dash + 1), 10);
+        if (!(from >= 1) || !(to >= from) || to - from > 200) continue;
+        for (let v = from; v <= to; v++) out.push([global, v]);
+      } else {
+        const v = parseInt(p, 10);
+        if (v >= 1) out.push([global, v]);
+      }
+    }
+  }
+  return out;
+}
+
 root.LB = { BOOKS, ABBR, CHAPTERS, CHARS, VERSES, TOTAL_CHAPTERS, TOTAL_CHARS, CHARS_PER_MINUTE,
   chunkOps, orderOps, isPermanentSyncError, isTransientSyncError,
   parseDate, fmtDate, addDays, diffDays, todayLocal,
@@ -953,6 +1024,8 @@ root.LB = { BOOKS, ABBR, CHAPTERS, CHARS, VERSES, TOTAL_CHAPTERS, TOTAL_CHARS, C
   parseReadingDate, formatReadingDate, suggestedReadingEnd, withinSixMonths,
   readingDurationDays, readingDurationApprox,
   bestStreak, achievementsCompute, newlyUnlocked, readingAlreadyRegistered,
-  jwCode, jwBibleParam, jwDeepLink, jwWebLink };
+  jwCode, jwBibleParam, jwDeepLink, jwWebLink,
+  sortReflectionVerses, serializeReflectionVerses, parseStoredReflectionVerses,
+  reflectionReference, parseReflectionReference };
 if (typeof module !== "undefined" && module.exports) module.exports = root.LB;
 })(typeof window !== "undefined" ? window : globalThis);
