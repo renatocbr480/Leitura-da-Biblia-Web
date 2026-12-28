@@ -78,6 +78,21 @@ function loadState(uid) {
   /* Fila antiga sem versão: numera agora para a versão de cada
      operação ser única nesta conta (ver queueOp/dropOps). */
   if (!Array.isArray(loaded.pending)) loaded.pending = [];
+  /* Fila gravada pela versão antiga pode trazer tentativa de
+     convidado migrando programa alheio: descarta antes de qualquer
+     envio e desfaz o efeito local, pra não sobrescrever o dono
+     nem entrar em loop de recusa. */
+  const foreign = loaded.pending.filter(op => LB.isForeignProgramOp(op, uid));
+  if (foreign.length) {
+    loaded.pending = loaded.pending.filter(op => !LB.isForeignProgramOp(op, uid));
+    if (Array.isArray(loaded.programs)) {
+      for (const op of foreign) {
+        if (!op.prev) continue;
+        const i = loaded.programs.findIndex(p => p.cloudId === op.cloudId);
+        if (i >= 0) loaded.programs[i] = op.prev;
+      }
+    }
+  }
   let seq = Number(loaded.opSeq) || 0;
   for (const op of loaded.pending) {
     if (!Number.isFinite(op.v)) op.v = ++seq;
@@ -110,6 +125,11 @@ function saveState() {
 const snap = o => o == null ? o : JSON.parse(JSON.stringify(o));
 const programById = cloudId => state.programs.find(p => p.cloudId === cloudId) || null;
 let migratingSegments = false;
+/* Migração que a nuvem recusou de vez nesta abertura
+   (cloudId + segmentos antigos): não tenta de novo a cada
+   redesenho — era isso que fazia aviso e gasto de cota em loop.
+   Na próxima abertura tenta uma vez outra vez. */
+const migrationRefused = new Set();
 function segmentsOf(p) {
   const parsed = LB.parseSegments(p.segments);
   if (!parsed) {
@@ -117,20 +137,25 @@ function segmentsOf(p) {
   }
   /* Lógica do Renato (v2.64): programa já iniciado ganha segmento
      novo de amanhã em diante, sem mexer no lido nem no término.
-     Grava e sincroniza uma vez; quem está no programa recebe o
-     segmento novo pela sincronização. */
-  const migrated = LB.migrateSegments(parsed, LB.todayLocal());
-  if (migrated !== parsed && !migratingSegments && user && state) {
+     Só o dono aplica e grava essa migração, uma vez; convidado vê
+     a divisão atual, igual à do dono, até o segmento novo chegar
+     pela sincronização — sem gravar no programa alheio, sem loop
+     de recusa e sem sobrescrever edição do dono. */
+  const isOwner = !!(user && p.ownerUid === user.uid);
+  if (isOwner && migrationRefused.has(p.cloudId + "|" + p.segments)) return parsed;
+  const { segments, applyMigration } =
+    LB.segmentsForProgram(parsed, LB.todayLocal(), isOwner);
+  if (applyMigration && !migratingSegments && user && state) {
     migratingSegments = true;
     try {
       const prev = snap(p);
-      p.segments = LB.serializeSegments(migrated);
-      pushProgram(p, prev);
+      p.segments = LB.serializeSegments(segments);
+      pushProgramMigration(p, prev);
     } finally {
       migratingSegments = false;
     }
   }
-  return migrated;
+  return segments;
 }
 function marksOf(cloudId) {
   if (!state.marks[cloudId]) state.marks[cloudId] = {};
@@ -481,6 +506,16 @@ function onOpDropped(op, ctx) {
     if (op.prev) { if (i >= 0) list[i] = snap(op.prev); else list.push(snap(op.prev)); }
     else if (i >= 0) list.splice(i, 1);
     msg = "A nuvem não aceitou esse comentário (sem permissão), então desfiz ele aqui.";
+  } else if (op.kind === "program" && op.migration) {
+    /* Recusa definitiva da migração: volta só a divisão antiga
+       (sem desfazer outra edição que tenha chegado depois), marca
+       pra não tentar de novo nesta abertura e avisa uma vez. */
+    if (op.prev) migrationRefused.add(op.cloudId + "|" + op.prev.segments);
+    const i = st.programs.findIndex(x => x.cloudId === op.cloudId);
+    if (i >= 0 && op.prev && op.fields
+        && st.programs[i].segments === op.fields.segments)
+      st.programs[i].segments = op.prev.segments;
+    msg = "A nuvem não aceitou guardar a nova divisão deste programa, então ela continua como estava. Tento de novo na próxima abertura.";
   } else if (op.kind === "program") {
     if (op.prev === null) {
       /* Criação recusada: o programa não existe na nuvem. */
@@ -579,6 +614,22 @@ function pushProgram(p, prev) {
     years: p.years, startChapter: p.startChapter, startDate: p.startDate, segments: p.segments };
   saveState();
   writeOp({ id: "prog:" + p.cloudId, kind: "program", cloudId: p.cloudId, fields, prev });
+}
+/* Migração da divisão grava só "segments": nome, ritmo e o resto
+   que o dono tenha mudado em outro aparelho não voltam pra cópia
+   velha deste. Se já havia edição do programa esperando na fila,
+   ela vai junto (e o "antes" dela é que vale pra desfazer). */
+function pushProgramMigration(p, prev) {
+  const ctx = currentCtx();
+  if (!ctx) return;
+  const pending = ctx.state.pending.find(o =>
+    o.id === "prog:" + p.cloudId && o.kind === "program");
+  const fields = Object.assign({}, pending && pending.fields,
+    { segments: p.segments });
+  saveState();
+  writeOp({ id: "prog:" + p.cloudId, kind: "program", cloudId: p.cloudId, fields,
+    prev: pending && "prev" in pending ? pending.prev : prev,
+    migration: !pending });
 }
 
 /* ---------- ações ---------- */

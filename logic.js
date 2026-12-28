@@ -427,6 +427,28 @@ function migrateSegments(segs, today) {
   if (serializeSegments(result) === serializeSegments(segs)) return segs;
   return result;
 }
+/* Só quem criou o programa aplica a migração da divisão. Convidado
+   abrindo programa ainda não migrado vê a divisão atual (a mesma
+   que o dono vê), sem gravar nada no programa alheio: se gravasse,
+   ou a nuvem recusava em loop a cada redesenho (aviso repetindo e
+   gastando cota) ou sobrescrevia edição do dono com a cópia velha
+   dele. Quando o dono abrir e migrar, o segmento novo chega pro
+   convidado pela sincronização e os dois passam a ver o mesmo. */
+function segmentsForProgram(segs, today, isOwner) {
+  if (!isOwner) return { segments: segs, applyMigration: false };
+  const migrated = migrateSegments(segs, today);
+  return { segments: migrated, applyMigration: migrated !== segs };
+}
+/* Operação de programa na fila cuja gravação pertence a outro
+   dono: só pode ter nascido da versão antiga, em que convidado
+   tentava migrar o programa alheio. Não sobe nunca — é descartada
+   ao carregar a fila, desfazendo o efeito local dela. Operação do
+   próprio dono (inclusive a da migração, que só leva "segments")
+   e as de marcação/comentário/saída não são afetadas. */
+function isForeignProgramOp(op, uid) {
+  return !!op && op.kind === "program" && !!op.fields
+    && !!op.fields.ownerUid && op.fields.ownerUid !== uid;
+}
 
 /* Título da leitura do dia na inicial (v2.36): a quebra de linha só
    pode acontecer depois do travessão, nunca no meio do nome do
@@ -920,7 +942,8 @@ root.LB = { BOOKS, ABBR, CHAPTERS, CHARS, VERSES, TOTAL_CHAPTERS, TOTAL_CHARS, C
   chunkOps, orderOps, isPermanentSyncError, isTransientSyncError,
   parseDate, fmtDate, addDays, diffDays, todayLocal,
   globalChapter, bookIndexOf, chapterOf, bookOf, chapterName,
-  parseSegments, serializeSegments, initialFrom, calibratedCharsPerDay, migrateSegments, charsFor,
+  parseSegments, serializeSegments, initialFrom, calibratedCharsPerDay, migrateSegments,
+  segmentsForProgram, isForeignProgramOp, charsFor,
   startDateOf, endDateOf, totalDaysOf, segmentFor, paceFor, startOffsetOf,
   rangeFor, verseRangeFor, readingFor, minutesFor, withPaceFrom,
   paceMinutes, programTags, readingTitleWrap, frontReading, listeningText, listeningSummary,
