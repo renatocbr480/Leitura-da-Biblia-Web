@@ -63,6 +63,7 @@ let bibleState = "idle";      // idle|loading|ready|error
 let bibleProgress = "";
 let bibleBarPct = 4;        // largura da barra de preparação (%)
 const commentDrafts = {};
+const editingComments = new Set(); // tela limpa: edição só ao tocar em Editar
 
 function emptyState() {
   return { programs: [], marks: {}, comments: {}, userDoc: null,
@@ -664,6 +665,7 @@ function saveComment(p, date, text, reference, verseText) {
     verseText: text ? (verseText || "") : "", deleted: !text, updatedAt: Date.now() };
   if (i >= 0) list[i] = entry; else list.push(entry);
   delete commentDrafts[p.cloudId + "|" + date];
+  editingComments.delete(p.cloudId + "|" + date);
   saveState(); render();
   writeOp({ id: "comment:" + p.cloudId + ":" + date, kind: "comment", cloudId: p.cloudId,
     date, text: entry.text, reference: entry.reference,
@@ -1298,7 +1300,7 @@ function readingHtml() {
       ${p.shared ? `<button class="mark-circle together-done" style="background:${together ? cssColor(programColor(p)) : "transparent"};border-color:${cssColor(programColor(p))};color:${together ? "#fff" : cssColor(programColor(p))}" data-action="mark-together" data-id="${esc(p.cloudId)}" data-date="${date}" aria-label="${esc(LB.togetherLabel(p.sharedSymbol, true))}">${together ? "✓" : esc(LB.normalizeSharedSymbol(p.sharedSymbol))}</button>` : ""}
       <button class="mark-circle ${mine ? "done" : ""}" data-action="mark" data-id="${esc(p.cloudId)}" data-date="${date}" aria-label="Marcar como lido">${mine ? "✓" : ""}</button>
     </div></section>`;
-  html += `<section class="card"><p class="bold" style="margin-top:0">O que achei interessante hoje 💭</p>`;
+  html += `<section class="card" id="comment-card"><p class="bold" style="margin-top:0">O que achei interessante hoje 💭</p>`;
   for (const c of commentsOf(p.cloudId, date)) {
     if (c.authorUid === user.uid) continue;
     const who = c.authorName || memberName(p, c.authorUid);
@@ -1306,18 +1308,32 @@ function readingHtml() {
       + reflectionBoxHtml(c.reference, versesForComment(c),
           "💭 Reflexão de " + who, c.text);
   }
-  if (selectedVerses.length) {
-    html += reflectionBoxHtml(LB.reflectionReference(selectedVerses),
-      selectedVerses, "", "");
-  } else if (myComment && myComment.reference) {
-    html += reflectionBoxHtml(myComment.reference, [], "", "");
-  }
-  html += `<textarea class="note" id="comment-text" placeholder="Escreva o seu comentário…">${esc(draft.text ?? (myComment ? myComment.text : ""))}</textarea>
-    <div class="row" style="margin-top:10px">
+  const commentKey = p.cloudId + "|" + date;
+  const editingComment = !myComment || editingComments.has(commentKey)
+    || draft.text !== undefined || draft.verseText !== undefined;
+  if (myComment && !editingComment) {
+    // Tela limpa: só o quadrado e o Editar discreto
+    html += reflectionBoxHtml(myComment.reference, versesForComment(myComment),
+        "💭 Minha reflexão", myComment.text);
+    html += `<div class="row" style="justify-content:flex-end">
+      <button class="btn sec small" data-action="comment-edit" data-id="${esc(p.cloudId)}" data-date="${date}">✏️ Editar</button>
+    </div>`;
+  } else {
+    if (selectedVerses.length) {
+      html += reflectionBoxHtml(LB.reflectionReference(selectedVerses),
+        selectedVerses, "", "");
+    } else if (myComment && myComment.reference) {
+      html += reflectionBoxHtml(myComment.reference, [], "", "");
+    }
+    html += `<textarea class="note" id="comment-text" placeholder="Escreva o seu comentário…">${esc(draft.text ?? (myComment ? myComment.text : ""))}</textarea>
+    <div class="row" style="margin-top:10px;flex-wrap:wrap">
       <input class="field grow" id="comment-ref" placeholder="Referência (opcional)" value="${esc(draft.reference ?? (selectedVerses.length ? LB.reflectionReference(selectedVerses) : (myComment ? myComment.reference : "")))}">
-      <button class="btn small" data-action="comment-save" data-id="${esc(p.cloudId)}" data-date="${date}">Guardar</button>
-      ${myComment ? `<button class="btn danger small" data-action="comment-delete" data-id="${esc(p.cloudId)}" data-date="${date}">Excluir</button>` : ""}
-    </div></section>`;
+      <button class="btn small" data-action="comment-save" data-id="${esc(p.cloudId)}" data-date="${date}">${myComment ? "Salvar" : "Guardar"}</button>
+      ${myComment ? `<button class="btn sec small" data-action="comment-cancel" data-id="${esc(p.cloudId)}" data-date="${date}">Cancelar</button>
+      <button class="btn danger small" data-action="comment-delete" data-id="${esc(p.cloudId)}" data-date="${date}">Excluir</button>` : ""}
+    </div>`;
+  }
+  html += `</section>`;
   return html;
 }
 function fmtBR(date) {
@@ -2162,7 +2178,7 @@ document.addEventListener("click", async e => {
     else if (action === "jw") openInJwLibrary(p, date);
     else if (action === "schedule") { scheduleCtx = { cloudId: id }; render._schedScrolled = false; go("schedule"); }
     else if (action === "comment") { readingCtx = { cloudId: id, date }; go("reading"); ensureBible();
-      setTimeout(() => { const t = $("#comment-text"); if (t) { t.scrollIntoView({ block: "center" }); t.focus(); } }, 60); }
+      setTimeout(() => { const t = $("#comment-text") || $("#comment-card"); if (t) { t.scrollIntoView({ block: "center" }); if (t.id === "comment-text") t.focus(); } }, 60); }
     else if (action === "mark") toggleMark(p, date, false);
     else if (action === "mark-together") toggleMark(p, date, true);
     else if (action === "mark-all-overdue") {
@@ -2215,6 +2231,7 @@ document.addEventListener("click", async e => {
         if (text) verses.push({ chapter, verse, text });
       }
       verses = LB.sortReflectionVerses(verses);
+      editingComments.add(key);
       commentDrafts[key] = {
         text: ($("#comment-text") || {}).value ?? draftNow.text ?? (myNow ? myNow.text : ""),
         reference: LB.reflectionReference(verses),
@@ -2222,6 +2239,14 @@ document.addEventListener("click", async e => {
       render();
       toast(exists ? LB.chapterName(chapter) + ":" + verse + " tirado da reflexão."
         : "📌 " + LB.chapterName(chapter) + ":" + verse + " anexado à reflexão do dia.");
+    }
+    else if (action === "comment-edit") {
+      editingComments.add(p.cloudId + "|" + date); render();
+      setTimeout(() => { const t = $("#comment-text"); if (t) t.focus(); }, 60);
+    }
+    else if (action === "comment-cancel") {
+      delete commentDrafts[p.cloudId + "|" + date];
+      editingComments.delete(p.cloudId + "|" + date); render();
     }
     else if (action === "comment-save") {
       const typedRef = $("#comment-ref").value.trim();
